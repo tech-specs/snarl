@@ -132,7 +132,7 @@ fn frame_bits(frame: &Frame, payload: &[u8]) -> Bits {
     bits.push(0b10, 2); // FDF, reserved
     bits.push(u32::from(frame.brs), 1);
     let nominal = bits.count;
-    bits.push(0, 1); // ESI
+    bits.push(u32::from(frame.esi), 1);
     bits.push(u32::from(frame.dlc), 4);
     for byte in payload {
         bits.push(u32::from(*byte), 8);
@@ -364,6 +364,13 @@ mod tests {
         assert_eq!(bits("1CF#R2").nominal, 51);
         assert_eq!(bits("34B#F00FFFFF29990F0F").nominal, 116);
         assert_eq!(bits("34B#F00FFFFF29990F0F_D").nominal, 118);
+    }
+
+    #[test]
+    fn fd_stuff_bits_depend_on_the_error_state() {
+        // A set ESI bit ends the run of zeros around it.
+        assert_eq!(bits("000##000").nominal, 74);
+        assert_eq!(bits("000##200").nominal, 73);
     }
 
     #[test]

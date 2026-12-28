@@ -75,6 +75,8 @@ pub struct Frame {
     pub fd: bool,
     /// CAN FD bit rate switch.
     pub brs: bool,
+    /// CAN FD error state indicator: the sender is error passive.
+    pub esi: bool,
     /// Data length code as sent. Remote frames ask for a length but carry no
     /// data, and classic frames may use 9 to 15 for 8 bytes.
     pub dlc: u8,
@@ -183,6 +185,7 @@ struct RawFrame {
     kind: FrameKind,
     fd: bool,
     brs: bool,
+    esi: bool,
     /// `None` if it follows from the data.
     dlc: Option<u8>,
     data: Vec<u8>,
@@ -223,6 +226,7 @@ impl Builder {
             kind: raw.kind,
             fd: raw.fd,
             brs: raw.brs,
+            esi: raw.esi,
             dlc: raw.dlc.unwrap_or(dlc_for(raw.data.len())),
             len: raw.data.len() as u8, // at most 64
             offset: u32::try_from(self.data.len()).map_err(|_| "the log is too large")?,
@@ -244,11 +248,15 @@ impl Builder {
             self.frames.sort_by_key(|f| f.time_ns);
         }
         let start = self.frames[0].time_ns;
+        let span_ns = self.frames[self.frames.len() - 1]
+            .time_ns
+            .checked_sub(start)
+            .ok_or("the times in the log are too far apart")?;
         for frame in &mut self.frames {
             frame.time_ns -= start;
         }
         Ok(FrameLog {
-            span_ns: self.frames[self.frames.len() - 1].time_ns,
+            span_ns,
             ids: ids_of(&self.frames),
             channels: self.channels,
             frames: self.frames,
@@ -266,8 +274,13 @@ fn parse_digits(text: &str, radix: u32) -> Option<u32> {
     u32::from_str_radix(text, radix).ok()
 }
 
-/// Seconds with an optional fraction, as exact nanoseconds.
+/// Seconds with an optional fraction, as exact nanoseconds. Can be negative:
+/// some ASC files count from a trigger in the middle of the recording.
 fn parse_time(text: &str) -> Option<i64> {
+    let (sign, text) = match text.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, text),
+    };
     let (seconds, fraction) = text.split_once('.').unwrap_or((text, ""));
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
     if seconds.is_empty() || !digits(seconds) || !digits(fraction) {
@@ -275,7 +288,8 @@ fn parse_time(text: &str) -> Option<i64> {
     }
     let nanos: i64 = format!("{:0<9.9}", fraction).parse().ok()?;
     let seconds: i64 = seconds.parse().ok()?;
-    seconds.checked_mul(1_000_000_000)?.checked_add(nanos)
+    let time = seconds.checked_mul(1_000_000_000)?.checked_add(nanos)?;
+    Some(sign * time)
 }
 
 /// Payload lengths that a CAN FD DLC can express.
@@ -304,6 +318,9 @@ fn parse_dlc(text: &str, radix: u32) -> Option<u8> {
 }
 
 // candump: `(1436509052.249713) can0 044#2A366C2B`
+
+const CANDUMP_FD_BRS: u32 = 1;
+const CANDUMP_FD_ESI: u32 = 2;
 
 fn parse_candump(text: &str, log: &mut Builder) -> Result<(), String> {
     for (number, line) in text.lines().enumerate() {
@@ -345,6 +362,7 @@ fn candump_frame(line: &str) -> Option<RawFrame> {
         },
         fd: false,
         brs: false,
+        esi: false,
         dlc: None,
         data: Vec::new(),
     };
@@ -355,7 +373,8 @@ fn candump_frame(line: &str) -> Option<RawFrame> {
         // One hex digit of flags, then the data.
         let flags = fd.chars().next()?.to_digit(16)?;
         frame.fd = true;
-        frame.brs = flags & 1 != 0;
+        frame.brs = flags & CANDUMP_FD_BRS != 0;
+        frame.esi = flags & CANDUMP_FD_ESI != 0;
         frame.data = hex_bytes(&fd[1..])?;
         return is_fd_len(frame.data.len()).then_some(frame);
     }
@@ -437,6 +456,7 @@ fn asc_event(time_ns: i64, fields: &[&str], radix: u32) -> Line {
         kind: FrameKind::Data,
         fd: false,
         brs: false,
+        esi: false,
         dlc: None,
         data: Vec::new(),
     };
@@ -499,9 +519,10 @@ fn asc_fd_canoe7(frame: &mut RawFrame, fields: &[&str], radix: u32) -> Option<()
             frame.kind = FrameKind::Remote;
             frame.dlc = rest.first().and_then(|dlc| parse_dlc(dlc, radix));
         }
-        [brs, _esi, "d" | "D", _dlc, len, data @ ..] => {
+        [brs, esi, "d" | "D", _dlc, len, data @ ..] => {
             frame.fd = true;
             frame.brs = *brs == "1";
+            frame.esi = *esi == "1";
             frame.data = asc_bytes(data, len.parse().ok()?, radix)?;
         }
         _ => return None,
@@ -516,7 +537,7 @@ fn asc_fd(frame: &mut RawFrame, fields: &[&str], radix: u32) -> Option<()> {
         [_name, rest @ ..] => rest,
         [] => return None,
     };
-    let [brs, _esi, dlc, len, data @ ..] = fields else {
+    let [brs, esi, dlc, len, data @ ..] = fields else {
         return None;
     };
     let len: usize = len.parse().ok()?;
@@ -526,6 +547,7 @@ fn asc_fd(frame: &mut RawFrame, fields: &[&str], radix: u32) -> Option<()> {
     let flags = data.get(len + 2).and_then(|f| parse_digits(f, 16));
     frame.fd = len > MAX_CLASSIC_LEN || flags.is_none_or(|f| f & ASC_FLAG_FD != 0);
     frame.brs = frame.fd && *brs == "1";
+    frame.esi = frame.fd && *esi == "1";
     if !frame.fd {
         frame.dlc = parse_dlc(dlc, radix);
     }
@@ -714,6 +736,22 @@ End TriggerBlock
 1.4 CANFD 1 123 Rx 0 0 r 6
 1.5 CANFD 1 Rx 123 1 0 a 16 1 2 3 4 5 6 7 8 9 a b c d e f 10";
         assert_eq!(dlcs(asc), [0, 4, 15, 5, 6, 10]);
+    }
+
+    #[test]
+    fn asc_times_can_be_negative() {
+        let asc = "\
+-1.25 1 123 Rx d 1 01
+-0.5 1 123 Rx d 1 02
+0.0 1 123 Rx d 1 03
+1.0 1 123 Rx d 1 04";
+        let log = parse(asc.as_bytes()).unwrap();
+        let ms: Vec<i64> = log.frames.iter().map(|f| f.time_ns / 1_000_000).collect();
+        assert_eq!(ms, [0, 750, 1250, 2250]);
+        assert_eq!(log.span_ns, 2_250_000_000);
+
+        let too_far = "-9000000000.0 1 123 Rx d 1 01\n9000000000.0 1 123 Rx d 1 02";
+        assert!(parse(too_far.as_bytes()).is_err());
     }
 
     #[test]
