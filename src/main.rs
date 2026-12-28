@@ -7,11 +7,15 @@
 // See ATTRIBUTION.md and NOTICE for full credit.
 
 mod app;
+mod body;
+mod can;
 mod command;
 mod document;
 mod eval;
 mod node;
+mod signal;
 mod storage;
+mod table;
 mod viewer;
 
 use app::SnarlApp;

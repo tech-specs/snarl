@@ -3,9 +3,19 @@
 // Hashing via sha2 (RustCrypto). Base64 via the base64 crate.
 // Serialization derives from serde.
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::can::bus::{self, BitRates};
+use crate::can::dbc::Database;
+use crate::can::log::{self, FrameFilter, FrameLog};
+use crate::can::packing;
+use crate::signal::{Series, Smoothing};
+use crate::table::{series_csv, Table};
 
 /// Stable node identity, owned by the application.
 ///
@@ -23,12 +33,19 @@ pub struct Wire {
     pub input: usize,
 }
 
-/// Runtime value flowing through ports.
+/// Result of a node. Large data is shared, so passing it on costs nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Text(String),
     Bytes(Vec<u8>),
     Hash(String), // hex-encoded
+    Frames(Arc<FrameLog>),
+    Dbc(Arc<Database>),
+    Signal(Arc<Series>),
+    // Shown on the node; no port carries these.
+    Table(Arc<Table>),
+    /// One entry per input, so a signal keeps its color when others come and go.
+    Plot(Vec<Option<Arc<Series>>>),
 }
 
 impl Value {
@@ -36,7 +53,7 @@ impl Value {
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Value::Text(s) | Value::Hash(s) => Some(s),
-            Value::Bytes(_) => None,
+            _ => None,
         }
     }
 
@@ -45,16 +62,37 @@ impl Value {
         match self {
             Value::Bytes(b) => Some(b),
             Value::Text(s) => Some(s.as_bytes()),
-            Value::Hash(_) => None,
+            _ => None,
+        }
+    }
+
+    /// CSV form, for results that have one.
+    pub fn to_csv(&self) -> Option<String> {
+        match self {
+            Value::Signal(series) => Some(series_csv(series)),
+            Value::Table(table) => Some(table.to_csv()),
+            _ => None,
         }
     }
 
     /// Bounded display form, so large values stay cheap to draw. Bytes are hex.
     pub fn preview(&self, max_chars: usize) -> String {
-        let (mut out, truncated) = match self {
-            Value::Text(s) | Value::Hash(s) => (
+        let clip = |s: &str| {
+            (
                 s.chars().take(max_chars).collect::<String>(),
                 s.chars().nth(max_chars).is_some(),
+            )
+        };
+        let (mut out, truncated) = match self {
+            Value::Text(s) | Value::Hash(s) => clip(s),
+            // Already short, and cutting them would hide warnings.
+            Value::Frames(log) => (log.summary(), false),
+            Value::Dbc(database) => (database.summary(), false),
+            Value::Signal(series) => (series.summary(), false),
+            Value::Table(table) => (table.summary.join("\n"), false),
+            Value::Plot(signals) => (
+                format!("{} signals", signals.iter().flatten().count()),
+                false,
             ),
             Value::Bytes(b) => {
                 let shown = b.len().min(max_chars / 2);
@@ -74,11 +112,26 @@ pub enum PortType {
     Text,
     Bytes,
     Hash,
+    Frames,
+    Dbc,
+    Signal,
     /// Input-only: accepts every type.
     Any,
 }
 
 impl PortType {
+    pub fn label(self) -> &'static str {
+        match self {
+            PortType::Text => "Text",
+            PortType::Bytes => "Bytes",
+            PortType::Hash => "Hash",
+            PortType::Frames => "Frames",
+            PortType::Dbc => "DBC",
+            PortType::Signal => "Signal",
+            PortType::Any => "Any",
+        }
+    }
+
     /// Whether an input of this type can take a value from `output`.
     ///
     /// Only lossless conversions are implicit: text to its UTF-8 bytes, and a
@@ -97,7 +150,9 @@ impl PortType {
 /// Concrete node kinds. Variant names are part of the save format.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NodeKind {
-    TextInput { value: String },
+    TextInput {
+        value: String,
+    },
     Uppercase,
     Lowercase,
     Base64Encode,
@@ -105,12 +160,40 @@ pub enum NodeKind {
     Utf8Decode,
     Sha256,
     Preview,
+    CanLog {
+        path: PathBuf,
+    },
+    DbcFile {
+        path: PathBuf,
+    },
+    FilterFrames {
+        ids: String,
+        channel: String,
+    },
+    DecodeSignal {
+        message: String,
+        signal: String,
+    },
+    SmoothSignal {
+        smoothing: Smoothing,
+    },
+    Plot,
+    BusLoad {
+        rates: BitRates,
+        window_ms: u32,
+    },
+    PackingPlanner {
+        rates: BitRates,
+        /// Merge into CAN FD frames instead of classic ones.
+        fd: bool,
+        tolerance_percent: u32,
+    },
 }
 
 impl NodeKind {
-    /// Every kind, in library order.
-    pub fn library() -> [NodeKind; 8] {
-        [
+    /// Every kind with its default settings, in library order.
+    pub fn library() -> [(&'static str, Vec<NodeKind>); 2] {
+        let text = vec![
             NodeKind::TextInput {
                 value: String::new(),
             },
@@ -121,7 +204,37 @@ impl NodeKind {
             NodeKind::Utf8Decode,
             NodeKind::Sha256,
             NodeKind::Preview,
-        ]
+        ];
+        let can = vec![
+            NodeKind::CanLog {
+                path: PathBuf::new(),
+            },
+            NodeKind::DbcFile {
+                path: PathBuf::new(),
+            },
+            NodeKind::FilterFrames {
+                ids: String::new(),
+                channel: String::new(),
+            },
+            NodeKind::DecodeSignal {
+                message: String::new(),
+                signal: String::new(),
+            },
+            NodeKind::SmoothSignal {
+                smoothing: Smoothing::default(),
+            },
+            NodeKind::Plot,
+            NodeKind::BusLoad {
+                rates: BitRates::default(),
+                window_ms: 100,
+            },
+            NodeKind::PackingPlanner {
+                rates: BitRates::default(),
+                fd: false,
+                tolerance_percent: 20,
+            },
+        ];
+        [("Text and encoding", text), ("CAN bus", can)]
     }
 
     pub fn title(&self) -> &'static str {
@@ -134,15 +247,55 @@ impl NodeKind {
             NodeKind::Utf8Decode => "UTF-8 Decode",
             NodeKind::Sha256 => "SHA-256",
             NodeKind::Preview => "Preview",
+            NodeKind::CanLog { .. } => "CAN Log",
+            NodeKind::DbcFile { .. } => "DBC File",
+            NodeKind::FilterFrames { .. } => "Filter Frames",
+            NodeKind::DecodeSignal { .. } => "Decode Signal",
+            NodeKind::SmoothSignal { .. } => "Smooth Signal",
+            NodeKind::Plot => "Plot",
+            NodeKind::BusLoad { .. } => "Bus Load",
+            NodeKind::PackingPlanner { .. } => "Packing Planner",
         }
     }
 
     pub fn input_types(&self) -> &'static [PortType] {
         match self {
-            NodeKind::TextInput { .. } => &[],
+            NodeKind::TextInput { .. } | NodeKind::CanLog { .. } | NodeKind::DbcFile { .. } => &[],
             NodeKind::Uppercase | NodeKind::Lowercase | NodeKind::Base64Decode => &[PortType::Text],
             NodeKind::Base64Encode | NodeKind::Utf8Decode | NodeKind::Sha256 => &[PortType::Bytes],
             NodeKind::Preview => &[PortType::Any],
+            NodeKind::FilterFrames { .. } => &[PortType::Frames],
+            NodeKind::DecodeSignal { .. }
+            | NodeKind::BusLoad { .. }
+            | NodeKind::PackingPlanner { .. } => &[PortType::Frames, PortType::Dbc],
+            NodeKind::SmoothSignal { .. } => &[PortType::Signal],
+            NodeKind::Plot => &[PortType::Signal; 4],
+        }
+    }
+
+    /// Whether the node also works without a wire on this input.
+    pub fn is_optional(&self, input: usize) -> bool {
+        match self {
+            NodeKind::Plot => true,
+            // The DBC file only adds message names.
+            NodeKind::BusLoad { .. } => input == 1,
+            _ => false,
+        }
+    }
+
+    /// What still has to be chosen before the node can work.
+    pub fn missing_setting(&self) -> Option<&'static str> {
+        match self {
+            NodeKind::CanLog { path } | NodeKind::DbcFile { path }
+                if path.as_os_str().is_empty() =>
+            {
+                Some("choose a file")
+            }
+            NodeKind::DecodeSignal { message, .. } if message.is_empty() => {
+                Some("choose a message")
+            }
+            NodeKind::DecodeSignal { signal, .. } if signal.is_empty() => Some("choose a signal"),
+            _ => None,
         }
     }
 
@@ -156,23 +309,29 @@ impl NodeKind {
             | NodeKind::Utf8Decode => &[PortType::Text],
             NodeKind::Base64Decode => &[PortType::Bytes],
             NodeKind::Sha256 => &[PortType::Hash],
-            NodeKind::Preview => &[],
+            NodeKind::CanLog { .. } | NodeKind::FilterFrames { .. } => &[PortType::Frames],
+            NodeKind::DbcFile { .. } => &[PortType::Dbc],
+            NodeKind::DecodeSignal { .. } | NodeKind::SmoothSignal { .. } => &[PortType::Signal],
+            NodeKind::Preview
+            | NodeKind::Plot
+            | NodeKind::BusLoad { .. }
+            | NodeKind::PackingPlanner { .. } => &[],
         }
     }
 
-    /// Pure evaluation of this node. `inputs` holds one value per input port.
-    pub fn evaluate(&self, inputs: &[&Value]) -> Result<Value, String> {
-        let text = || {
-            inputs
-                .first()
-                .and_then(|v| v.as_text())
-                .ok_or_else(|| "expected text".to_owned())
+    /// Computes the result from the settings and `inputs`, one per input port.
+    /// Apart from the file nodes, which read their file, this is pure.
+    pub fn evaluate(&self, inputs: &[Option<&Value>]) -> Result<Value, String> {
+        let input = |port: usize| inputs.get(port).copied().flatten();
+        let text = || input(0).and_then(Value::as_text).ok_or("expected text");
+        let bytes = || input(0).and_then(Value::as_bytes).ok_or("expected bytes");
+        let frames = || match input(0) {
+            Some(Value::Frames(log)) => Ok(log),
+            _ => Err("expected CAN frames"),
         };
-        let bytes = || {
-            inputs
-                .first()
-                .and_then(|v| v.as_bytes())
-                .ok_or_else(|| "expected bytes".to_owned())
+        let database = || match input(1) {
+            Some(Value::Dbc(database)) => Ok(database),
+            _ => Err("expected a DBC file"),
         };
         Ok(match self {
             NodeKind::TextInput { value } => Value::Text(value.clone()),
@@ -188,9 +347,62 @@ impl NodeKind {
                     .to_owned(),
             ),
             NodeKind::Sha256 => Value::Hash(hex::encode(Sha256::digest(bytes()?))),
-            NodeKind::Preview => (*inputs.first().ok_or("missing input")?).clone(),
+            NodeKind::Preview => input(0).ok_or("missing input")?.clone(),
+            NodeKind::CanLog { path } => Value::Frames(Arc::new(log::parse(&read_file(path)?)?)),
+            NodeKind::DbcFile { path } => Value::Dbc(Arc::new(Database::parse(&read_file(path)?)?)),
+            NodeKind::FilterFrames { ids, channel } => {
+                let filter = FrameFilter::new(ids, channel)?;
+                Value::Frames(Arc::new(filter.apply(frames()?)?))
+            }
+            NodeKind::DecodeSignal { message, signal } => {
+                Value::Signal(Arc::new(database()?.decode(frames()?, message, signal)?))
+            }
+            NodeKind::SmoothSignal { smoothing } => match input(0) {
+                Some(Value::Signal(series)) => Value::Signal(Arc::new(smoothing.apply(series)?)),
+                _ => return Err("expected a signal".to_owned()),
+            },
+            NodeKind::Plot => Value::Plot(
+                inputs
+                    .iter()
+                    .map(|value| match value {
+                        Some(Value::Signal(series)) => Some(Arc::clone(series)),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            NodeKind::BusLoad { rates, window_ms } => {
+                let names = database().ok().map(Arc::as_ref);
+                Value::Table(Arc::new(bus::load(frames()?, names, *rates, *window_ms)?))
+            }
+            NodeKind::PackingPlanner {
+                rates,
+                fd,
+                tolerance_percent,
+            } => Value::Table(Arc::new(packing::plan(
+                frames()?,
+                database()?,
+                *rates,
+                *fd,
+                *tolerance_percent,
+            )?)),
         })
     }
+}
+
+/// Larger files would not fit in memory comfortably once parsed.
+const MAX_FILE_BYTES: u64 = 2 << 30;
+
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    let describe = |e: std::io::Error| format!("{}: {e}", path.display());
+    let info = std::fs::metadata(path).map_err(describe)?;
+    // Devices and pipes could block or never end.
+    if !info.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    if info.len() > MAX_FILE_BYTES {
+        return Err(format!("{} is larger than 2 GiB", path.display()));
+    }
+    std::fs::read(path).map_err(describe)
 }
 
 /// A node instance placed on the graph.
@@ -207,20 +419,20 @@ mod tests {
     #[test]
     fn binary_base64_round_trips() {
         let decoded = NodeKind::Base64Decode
-            .evaluate(&[&Value::Text("//79".into())])
+            .evaluate(&[Some(&Value::Text("//79".into()))])
             .unwrap();
         assert_eq!(decoded, Value::Bytes(vec![0xff, 0xfe, 0xfd]));
         assert_eq!(
-            NodeKind::Base64Encode.evaluate(&[&decoded]),
+            NodeKind::Base64Encode.evaluate(&[Some(&decoded)]),
             Ok(Value::Text("//79".into()))
         );
-        assert!(NodeKind::Utf8Decode.evaluate(&[&decoded]).is_err());
+        assert!(NodeKind::Utf8Decode.evaluate(&[Some(&decoded)]).is_err());
     }
 
     #[test]
     fn sha256_matches_known_vector() {
         assert_eq!(
-            NodeKind::Sha256.evaluate(&[&Value::Text("abc".into())]),
+            NodeKind::Sha256.evaluate(&[Some(&Value::Text("abc".into()))]),
             Ok(Value::Hash(
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into()
             ))
@@ -237,6 +449,14 @@ mod tests {
             assert_eq!(PortType::Text.accepts(ty), value.as_text().is_some());
             assert_eq!(PortType::Bytes.accepts(ty), value.as_bytes().is_some());
             assert!(PortType::Any.accepts(ty));
+        }
+    }
+
+    #[test]
+    fn devices_and_folders_are_not_read() {
+        for path in ["/dev/zero", "/", "does/not/exist"] {
+            let kind = NodeKind::CanLog { path: path.into() };
+            assert!(kind.evaluate(&[]).is_err(), "{path}");
         }
     }
 

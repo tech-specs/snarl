@@ -12,9 +12,10 @@ pub enum Command {
     /// Connects two ports, replacing any wire already on the input.
     Connect(Wire),
     Disconnect(Wire),
-    SetText {
+    /// Changes the settings of a node; its kind has to stay the same.
+    Configure {
         key: NodeKey,
-        text: String,
+        kind: NodeKind,
     },
 }
 
@@ -34,10 +35,10 @@ pub enum Edit {
     Remove(PlacedNode),
     Connect(Wire),
     Disconnect(Wire),
-    SetText {
+    Configure {
         key: NodeKey,
-        old: String,
-        new: String,
+        old: NodeKind,
+        new: NodeKind,
     },
     Move {
         key: NodeKey,
@@ -53,7 +54,7 @@ impl Edit {
             Edit::Remove(node) => Edit::Insert(node),
             Edit::Connect(wire) => Edit::Disconnect(wire),
             Edit::Disconnect(wire) => Edit::Connect(wire),
-            Edit::SetText { key, old, new } => Edit::SetText {
+            Edit::Configure { key, old, new } => Edit::Configure {
                 key,
                 old: new,
                 new: old,
@@ -66,10 +67,10 @@ impl Edit {
         }
     }
 
-    /// Whether `next` continues this edit (same text field or same drag).
+    /// Whether `next` continues this edit (same settings or same drag).
     fn continues_with(&self, next: &Edit) -> bool {
         match (self, next) {
-            (Edit::SetText { key: a, .. }, Edit::SetText { key: b, .. })
+            (Edit::Configure { key: a, .. }, Edit::Configure { key: b, .. })
             | (Edit::Move { key: a, .. }, Edit::Move { key: b, .. }) => a == b,
             _ => false,
         }
@@ -77,7 +78,7 @@ impl Edit {
 
     fn absorb(&mut self, next: Edit) {
         match (self, next) {
-            (Edit::SetText { new, .. }, Edit::SetText { new: latest, .. }) => *new = latest,
+            (Edit::Configure { new, .. }, Edit::Configure { new: latest, .. }) => *new = latest,
             (Edit::Move { new, .. }, Edit::Move { new: latest, .. }) => *new = latest,
             _ => {}
         }
@@ -85,7 +86,7 @@ impl Edit {
 
     fn is_noop(&self) -> bool {
         match self {
-            Edit::SetText { old, new, .. } => old == new,
+            Edit::Configure { old, new, .. } => old == new,
             Edit::Move { old, new, .. } => old == new,
             _ => false,
         }

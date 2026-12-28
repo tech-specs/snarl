@@ -5,13 +5,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::mem::discriminant;
 
 use egui::Pos2;
 use egui_snarl::{InPinId, NodeId, OutPinId, Snarl};
 
 use crate::command::{Command, Edit, History, PlacedNode};
 use crate::eval::{Evaluator, Results};
-use crate::node::{NodeInstance, NodeKey, NodeKind, PortType, Wire};
+use crate::node::{NodeInstance, NodeKey, NodeKind, PortType, Value, Wire};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandError {
@@ -20,7 +21,7 @@ pub enum CommandError {
     UnknownPort,
     TypeMismatch { from: PortType, to: PortType },
     WouldCreateCycle,
-    NotEditable,
+    KindChanged,
 }
 
 impl fmt::Display for CommandError {
@@ -30,10 +31,11 @@ impl fmt::Display for CommandError {
             CommandError::DuplicateNode(key) => write!(f, "node {} already exists", key.0),
             CommandError::UnknownPort => f.write_str("port does not exist"),
             CommandError::TypeMismatch { from, to } => {
-                write!(f, "cannot connect {from:?} output to {to:?} input")
+                let (from, to) = (from.label(), to.label());
+                write!(f, "cannot connect {from} output to {to} input")
             }
             CommandError::WouldCreateCycle => f.write_str("connection would create a cycle"),
-            CommandError::NotEditable => f.write_str("node has no editable text"),
+            CommandError::KindChanged => f.write_str("a node cannot change its kind"),
         }
     }
 }
@@ -213,6 +215,18 @@ impl GraphDocument {
         true
     }
 
+    /// Computes a node again although nothing changed, because its file might
+    /// have. Not a graph change, so there is nothing to undo.
+    pub fn reload(&mut self, key: NodeKey) {
+        if self.ids.contains_key(&key) {
+            self.evaluator.mark_dirty(key);
+        }
+    }
+
+    pub fn value(&self, key: NodeKey) -> Option<&Value> {
+        self.evaluator.results().get(&key)?.as_ref().ok()
+    }
+
     /// Replaces the content with `other`'s, as one undoable step.
     pub fn replace_with(&mut self, other: &GraphDocument) {
         self.finish_detach();
@@ -254,7 +268,7 @@ impl GraphDocument {
             .collect()
     }
 
-    fn kind(&self, key: NodeKey) -> Result<&NodeKind, CommandError> {
+    pub fn kind(&self, key: NodeKey) -> Result<&NodeKind, CommandError> {
         self.ids
             .get(&key)
             .and_then(|id| self.snarl.get_node(*id))
@@ -307,15 +321,18 @@ impl GraphDocument {
             } else {
                 vec![]
             }),
-            Command::SetText { key, text } => match self.kind(key)? {
-                NodeKind::TextInput { value } if *value == text => Ok(vec![]),
-                NodeKind::TextInput { value } => Ok(vec![Edit::SetText {
-                    key,
-                    old: value.clone(),
-                    new: text,
-                }]),
-                _ => Err(CommandError::NotEditable),
-            },
+            Command::Configure { key, kind: new } => {
+                let old = self.kind(key)?.clone();
+                // Ports depend on the kind, so wires would no longer fit.
+                if discriminant(&old) != discriminant(&new) {
+                    return Err(CommandError::KindChanged);
+                }
+                Ok(if old == new {
+                    vec![]
+                } else {
+                    vec![Edit::Configure { key, old, new }]
+                })
+            }
         }
     }
 
@@ -382,17 +399,13 @@ impl GraphDocument {
                     self.evaluator.mark_dirty(wire.to);
                 }
             }
-            Edit::SetText { key, new, .. } => {
+            Edit::Configure { key, new, .. } => {
                 let node = self
                     .ids
                     .get(key)
                     .and_then(|id| self.snarl.get_node_mut(*id));
-                if let Some(NodeInstance {
-                    kind: NodeKind::TextInput { value },
-                    ..
-                }) = node
-                {
-                    value.clone_from(new);
+                if let Some(node) = node {
+                    node.kind.clone_from(new);
                     self.evaluator.mark_dirty(*key);
                 }
             }
@@ -449,7 +462,6 @@ fn reaches(wires: &[Wire], start: NodeKey, target: NodeKey) -> bool {
 mod tests {
     use super::*;
     use crate::eval::EvalError;
-    use crate::node::Value;
 
     fn add(doc: &mut GraphDocument, kind: NodeKind) -> NodeKey {
         let key = doc.new_key();
@@ -479,9 +491,9 @@ mod tests {
     }
 
     fn set_text(doc: &mut GraphDocument, key: NodeKey, value: &str) {
-        doc.execute(Command::SetText {
+        doc.execute(Command::Configure {
             key,
-            text: value.into(),
+            kind: text(value),
         })
         .unwrap();
     }
@@ -724,6 +736,80 @@ mod tests {
         });
         assert_eq!(errors, [CommandError::WouldCreateCycle]);
         assert_eq!(snapshot(&doc), before);
+    }
+
+    #[test]
+    fn settings_changes_keep_the_kind() {
+        let (mut doc, [a, b, _]) = chain();
+        let before = snapshot(&doc);
+        for (key, kind) in [(b, NodeKind::Lowercase), (a, NodeKind::Plot)] {
+            assert_eq!(
+                doc.execute(Command::Configure { key, kind }),
+                Err(CommandError::KindChanged)
+            );
+        }
+        assert_eq!(snapshot(&doc), before);
+    }
+
+    const DBC: &str = "VERSION \"\"\n\nNS_ :\n\nBS_:\n\nBU_: ECU\n\n\
+        BO_ 256 Engine: 2 ECU\n SG_ Speed : 0|16@1+ (0.5,0) [0|0] \"rpm\" ECU\n";
+
+    #[test]
+    fn can_pipeline_from_files_to_plot() {
+        let dir = std::env::temp_dir().join(format!("snarl-can-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log_path, dbc_path) = (dir.join("drive.log"), dir.join("car.dbc"));
+        std::fs::write(&log_path, "(1.0) can0 100#0A00\n(2.0) can0 100#1400\n").unwrap();
+        std::fs::write(&dbc_path, DBC).unwrap();
+
+        let mut doc = GraphDocument::default();
+        let log = add(&mut doc, NodeKind::CanLog { path: "".into() });
+        let dbc = add(&mut doc, NodeKind::DbcFile { path: dbc_path });
+        let [decode_kind, plot_kind] = [
+            NodeKind::DecodeSignal {
+                message: "Engine".into(),
+                signal: "Speed".into(),
+            },
+            NodeKind::Plot,
+        ];
+        let decode = add(&mut doc, decode_kind);
+        let plot = add(&mut doc, plot_kind);
+        let to = |from, to, input| {
+            Command::Connect(Wire {
+                from,
+                output: 0,
+                to,
+                input,
+            })
+        };
+        // Not the first plot input: the others are optional.
+        let wires = [to(log, decode, 0), to(dbc, decode, 1), to(decode, plot, 2)];
+        assert_eq!(doc.execute_all(wires), []);
+        let missing = EvalError::MissingSetting("choose a file");
+        assert_eq!(result(&mut doc, log), Err(missing));
+        assert_eq!(result(&mut doc, plot), Err(EvalError::Upstream));
+
+        let kind = NodeKind::CanLog {
+            path: log_path.clone(),
+        };
+        doc.execute(Command::Configure { key: log, kind }).unwrap();
+        let points = |doc: &mut GraphDocument| match result(doc, plot) {
+            Ok(Value::Plot(signals)) => {
+                assert_eq!(signals.len(), 4);
+                signals[2].as_ref().unwrap().points.clone()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(points(&mut doc), [[0.0, 5.0], [1.0, 10.0]]);
+
+        // Changes on disk are picked up on request, and are not an undo step.
+        std::fs::write(&log_path, "(1.0) can0 100#0200\n").unwrap();
+        assert!(!doc.evaluate());
+        doc.reload(log);
+        assert_eq!(points(&mut doc), [[0.0, 1.0]]);
+        doc.undo();
+        assert!(result(&mut doc, log).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
