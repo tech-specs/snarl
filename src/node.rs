@@ -1,3 +1,8 @@
+// Core node and value model.
+//
+// Hashing via sha2 (RustCrypto). Base64 via the base64 crate.
+// Serialization derives from serde.
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -114,6 +119,7 @@ impl NodeKind {
                     .first()
                     .and_then(|v| v.as_bytes())
                     .ok_or("missing input")?;
+                // base64 crate (Alice Maz, Marshall Pierce, et al.)
                 let encoded = base64::Engine::encode(
                     &base64::engine::general_purpose::STANDARD,
                     bytes,
@@ -137,9 +143,11 @@ impl NodeKind {
                     .first()
                     .and_then(|v| v.as_bytes())
                     .ok_or("missing input")?;
+                // sha2 from RustCrypto
                 let mut hasher = Sha256::new();
                 hasher.update(bytes);
                 let result = hasher.finalize();
+                // hex crate (KokaKiwi)
                 Ok(Value::Hash(hex::encode(result)))
             }
             NodeKind::TextPreview => {

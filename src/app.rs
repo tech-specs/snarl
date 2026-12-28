@@ -1,3 +1,8 @@
+// Application shell.
+//
+// Windowing and panels via eframe/egui (Emil Ernerfeldt).
+// Graph rendering via egui-snarl (Zakarum).
+
 use egui::{CentralPanel, Context, Pos2, SidePanel};
 use egui_snarl::Snarl;
 

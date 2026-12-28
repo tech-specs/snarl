@@ -1,3 +1,7 @@
+// Command pattern for undo/redo.
+//
+// Graph mutations go through egui-snarl's API (Zakarum).
+
 use crate::node::NodeInstance;
 use egui_snarl::{InPinId, NodeId, OutPinId, Snarl};
 

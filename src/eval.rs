@@ -1,3 +1,8 @@
+// Evaluation engine: topological sort and dirty caching.
+//
+// Graph structure is provided by egui-snarl (Zakarum).
+// Topological ordering uses a standard Kahn's algorithm implementation.
+
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use egui_snarl::{NodeId, Snarl};

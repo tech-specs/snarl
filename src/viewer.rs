@@ -1,3 +1,9 @@
+// Node graph viewer.
+//
+// The SnarlViewer trait, pin model, and canvas come from
+// egui-snarl by Zakarum (https://github.com/zakarumych/egui-snarl).
+// UI primitives are from egui by Emil Ernerfeldt.
+
 use egui::{Color32, Ui};
 use egui_snarl::{
     ui::{PinInfo, SnarlStyle, SnarlViewer},

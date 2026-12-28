@@ -1,3 +1,11 @@
+// Snarl — modular node graph editor for data transforms.
+//
+// Built on:
+//   - egui / eframe by Emil Ernerfeldt (https://github.com/emilk/egui)
+//   - egui-snarl by Zakarum (https://github.com/zakarumych/egui-snarl)
+//
+// See ATTRIBUTION.md and NOTICE for full credit.
+
 mod app;
 mod command;
 mod eval;
