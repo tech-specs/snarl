@@ -9,9 +9,10 @@ use egui::{CentralPanel, Id, Key, KeyboardShortcut, Modifiers, Panel, Pos2, Text
 use egui_snarl::ui::SnarlStyle;
 
 use crate::{
+    body::FileAction,
     command::{Command, PlacedNode},
     document::GraphDocument,
-    node::{NodeKey, NodeKind, Wire},
+    node::{NodeKey, NodeKind, Value, Wire},
     storage,
     viewer::ConverterViewer,
 };
@@ -23,6 +24,9 @@ const REDO_ALT: KeyboardShortcut =
 
 /// A pause in typing longer than this starts a new undo step.
 const TYPING_PAUSE_SECONDS: f64 = 1.0;
+
+/// Shown after a cancelled dialog, and where the system has none to show.
+const NO_FILE_CHOSEN: &str = "No file was chosen.";
 
 pub struct SnarlApp {
     document: GraphDocument,
@@ -68,15 +72,18 @@ impl SnarlApp {
     fn library_panel(&mut self, ui: &mut Ui) {
         ui.heading("Nodes");
         ui.separator();
-        for kind in NodeKind::library() {
-            if ui.button(kind.title()).clicked() {
-                let node = PlacedNode {
-                    key: self.document.new_key(),
-                    kind,
-                    pos: Pos2::new(200.0, 200.0),
-                    open: true,
-                };
-                self.run(Command::AddNode(node));
+        for (group, kinds) in NodeKind::library() {
+            ui.label(group);
+            for kind in kinds {
+                if ui.button(kind.title()).clicked() {
+                    let node = PlacedNode {
+                        key: self.document.new_key(),
+                        kind,
+                        pos: Pos2::new(200.0, 200.0),
+                        open: true,
+                    };
+                    self.run(Command::AddNode(node));
+                }
             }
         }
 
@@ -168,13 +175,18 @@ impl SnarlApp {
             self.document.seal_history();
         }
         let mut acted = false;
+        let mut files = Vec::new();
         let errors = self.document.show(|snarl, results, commands| {
-            let mut viewer = ConverterViewer { results, commands };
+            let mut viewer = ConverterViewer {
+                results,
+                commands,
+                files: &mut files,
+            };
             snarl.show(&mut viewer, &SnarlStyle::new(), "snarl", ui);
             acted = !commands.is_empty();
             typed = commands
                 .iter()
-                .any(|c| matches!(c, Command::SetText { .. }));
+                .any(|c| matches!(c, Command::Configure { .. }));
         });
         if typed {
             self.last_typed = now;
@@ -190,6 +202,59 @@ impl SnarlApp {
         if ui.input(|i| i.pointer.any_released()) {
             self.document.seal_history();
         }
+        for (key, action) in files {
+            self.run_file_action(key, action);
+        }
+    }
+
+    /// Opens a file dialog where needed. This blocks until it is closed.
+    fn run_file_action(&mut self, key: NodeKey, action: FileAction) {
+        match action {
+            FileAction::Choose => self.choose_file(key),
+            FileAction::Reload => self.document.reload(key),
+            FileAction::ExportCsv => self.export_csv(key),
+        }
+    }
+
+    fn choose_file(&mut self, key: NodeKey) {
+        let Ok(mut kind) = self.document.kind(key).cloned() else {
+            return;
+        };
+        let (name, extensions, path): (_, &[&str], _) = match &mut kind {
+            NodeKind::CanLog { path } => ("CAN logs", &["log", "asc", "txt"], path),
+            NodeKind::DbcFile { path } => ("DBC files", &["dbc"], path),
+            _ => return,
+        };
+        let picked = rfd::FileDialog::new()
+            .add_filter(name, extensions)
+            .add_filter("All files", &["*"])
+            .pick_file();
+        let Some(picked) = picked else {
+            self.status = NO_FILE_CHOSEN.to_owned();
+            return;
+        };
+        *path = picked;
+        self.run(Command::Configure { key, kind });
+        self.document.seal_history();
+    }
+
+    fn export_csv(&mut self, key: NodeKey) {
+        let Some(csv) = self.document.value(key).and_then(Value::to_csv) else {
+            return;
+        };
+        // The dialog asks before it lets an existing file be chosen.
+        let picked = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("export.csv")
+            .save_file();
+        let Some(path) = picked else {
+            self.status = NO_FILE_CHOSEN.to_owned();
+            return;
+        };
+        self.status = match storage::write_atomic(&path, csv.as_bytes()) {
+            Ok(()) => format!("Exported {}", path.display()),
+            Err(error) => format!("Could not export: {error}"),
+        };
     }
 }
 
@@ -247,6 +312,16 @@ fn example_graph() -> GraphDocument {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn can_demo_evaluates_without_errors() {
+        let path = std::path::Path::new("examples/can-demo/demo.ron");
+        let mut document = crate::storage::load(path).unwrap();
+        document.evaluate();
+        for node in document.nodes() {
+            assert!(document.value(node.key).is_some(), "{:?}", node.kind);
+        }
+    }
+
     #[test]
     fn example_graph_is_valid() {
         let document = super::example_graph();

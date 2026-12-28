@@ -16,7 +16,9 @@ use crate::document::{CommandError, GraphDocument};
 use crate::node::{NodeKey, NodeKind, Wire};
 
 /// Bump on any incompatible change, and migrate older versions in [`parse`].
-const VERSION: u32 = 1;
+/// Version 2 added the CAN nodes; version 1 files are valid as they are.
+const VERSION: u32 = 2;
+const OLDEST_VERSION: u32 = 1;
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -33,7 +35,7 @@ impl fmt::Display for StorageError {
             StorageError::Format(message) => write!(f, "not a valid graph file: {message}"),
             StorageError::UnsupportedVersion(version) => write!(
                 f,
-                "file version {version} is not supported (expected {VERSION})"
+                "file version {version} is not supported (expected {OLDEST_VERSION} to {VERSION})"
             ),
             StorageError::InvalidGraph(error) => write!(f, "invalid graph: {error}"),
         }
@@ -69,13 +71,16 @@ struct SavedNode {
 }
 
 pub fn save(doc: &GraphDocument, path: &Path) -> Result<(), StorageError> {
-    let text = serialize(doc)?;
-    // Write next to the target and rename, so a failure keeps the old file.
+    Ok(write_atomic(path, serialize(doc)?.as_bytes())?)
+}
+
+/// Writes next to the target and renames, so a failure keeps the old file.
+pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
     let mut temp_name = path.as_os_str().to_owned();
     temp_name.push(format!(".{}.tmp", std::process::id()));
     let temp = PathBuf::from(temp_name);
     let written = fs::File::create_new(&temp).and_then(|mut file| {
-        file.write_all(text.as_bytes())?;
+        file.write_all(content)?;
         file.sync_all()
     });
     match written.and_then(|()| fs::rename(&temp, path)) {
@@ -84,7 +89,7 @@ pub fn save(doc: &GraphDocument, path: &Path) -> Result<(), StorageError> {
             if error.kind() != io::ErrorKind::AlreadyExists {
                 let _ = fs::remove_file(&temp);
             }
-            Err(error.into())
+            Err(error)
         }
     }
 }
@@ -116,7 +121,7 @@ fn parse(text: &str) -> Result<GraphDocument, StorageError> {
     let format_error = |e: ron::error::SpannedError| StorageError::Format(e.to_string());
     // Read the version first: other versions may not match `GraphFile`.
     let header: Header = ron::from_str(text).map_err(format_error)?;
-    if header.version != VERSION {
+    if !(OLDEST_VERSION..=VERSION).contains(&header.version) {
         return Err(StorageError::UnsupportedVersion(header.version));
     }
     let file: GraphFile = ron::from_str(text).map_err(format_error)?;
@@ -174,14 +179,35 @@ mod tests {
     }
 
     #[test]
+    fn every_kind_round_trips() {
+        let mut doc = GraphDocument::default();
+        for kind in NodeKind::library().into_iter().flat_map(|(_, kinds)| kinds) {
+            let key = doc.new_key();
+            doc.execute(Command::AddNode(PlacedNode {
+                key,
+                kind,
+                pos: Pos2::ZERO,
+                open: true,
+            }))
+            .unwrap();
+        }
+        let text = serialize(&doc).unwrap();
+        assert!(text.contains("version: 2"));
+        let kinds = |doc: &GraphDocument| -> Vec<NodeKind> {
+            doc.nodes().into_iter().map(|n| n.kind).collect()
+        };
+        assert_eq!(kinds(&parse(&text).unwrap()), kinds(&doc));
+    }
+
+    #[test]
     fn rejects_bad_files() {
         let error = |from: &str, to: &str| {
             assert!(SAMPLE.contains(from));
             parse(&SAMPLE.replace(from, to)).err().unwrap()
         };
         assert!(matches!(
-            parse("(version: 2, something_new: [1])").err().unwrap(),
-            StorageError::UnsupportedVersion(2)
+            parse("(version: 3, something_new: [1])").err().unwrap(),
+            StorageError::UnsupportedVersion(3)
         ));
         assert!(matches!(
             error("key: (7)", "key: (3)"),
