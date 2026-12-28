@@ -75,6 +75,9 @@ pub struct Frame {
     pub fd: bool,
     /// CAN FD bit rate switch.
     pub brs: bool,
+    /// Data length code as sent. Remote frames ask for a length but carry no
+    /// data, and classic frames may use 9 to 15 for 8 bytes.
+    pub dlc: u8,
     len: u8,
     offset: u32,
 }
@@ -180,6 +183,8 @@ struct RawFrame {
     kind: FrameKind,
     fd: bool,
     brs: bool,
+    /// `None` if it follows from the data.
+    dlc: Option<u8>,
     data: Vec<u8>,
 }
 
@@ -218,6 +223,7 @@ impl Builder {
             kind: raw.kind,
             fd: raw.fd,
             brs: raw.brs,
+            dlc: raw.dlc.unwrap_or(dlc_for(raw.data.len())),
             len: raw.data.len() as u8, // at most 64
             offset: u32::try_from(self.data.len()).map_err(|_| "the log is too large")?,
         });
@@ -277,6 +283,26 @@ fn is_fd_len(len: usize) -> bool {
     len <= 8 || matches!(len, 12 | 16 | 20 | 24 | 32 | 48 | 64)
 }
 
+/// The DLC that stands for a payload length.
+fn dlc_for(len: usize) -> u8 {
+    match len {
+        0..=8 => len as u8,
+        9..=12 => 9,
+        13..=16 => 10,
+        17..=20 => 11,
+        21..=24 => 12,
+        25..=32 => 13,
+        33..=48 => 14,
+        _ => 15,
+    }
+}
+
+/// A DLC between 0 and 15.
+fn parse_dlc(text: &str, radix: u32) -> Option<u8> {
+    let value = parse_digits(text, radix).or_else(|| parse_digits(text, 16))?;
+    u8::try_from(value).ok().filter(|dlc| *dlc <= 15)
+}
+
 // candump: `(1436509052.249713) can0 044#2A366C2B`
 
 fn parse_candump(text: &str, log: &mut Builder) -> Result<(), String> {
@@ -319,6 +345,7 @@ fn candump_frame(line: &str) -> Option<RawFrame> {
         },
         fd: false,
         brs: false,
+        dlc: None,
         data: Vec::new(),
     };
     if error {
@@ -332,13 +359,17 @@ fn candump_frame(line: &str) -> Option<RawFrame> {
         frame.data = hex_bytes(&fd[1..])?;
         return is_fd_len(frame.data.len()).then_some(frame);
     }
-    if payload.starts_with(['R', 'r']) {
+    // After length 8, `_` introduces the raw DLC if that is above 8.
+    let (payload, raw_dlc) = payload.split_once('_').unwrap_or((payload, ""));
+    let raw_dlc = parse_dlc(raw_dlc, 16).filter(|dlc| *dlc > 8);
+    if let Some(length) = payload.strip_prefix(['R', 'r']) {
         frame.kind = FrameKind::Remote;
+        let length = parse_dlc(length, 16).filter(|dlc| *dlc <= 8);
+        frame.dlc = raw_dlc.filter(|_| length == Some(8)).or(length);
         return Some(frame);
     }
-    // `_` introduces a raw DLC above 8; the payload is still 8 bytes.
-    let payload = payload.split_once('_').map_or(payload, |(data, _)| data);
     frame.data = hex_bytes(payload)?;
+    frame.dlc = raw_dlc.filter(|_| frame.data.len() == MAX_CLASSIC_LEN);
     (frame.data.len() <= MAX_CLASSIC_LEN).then_some(frame)
 }
 
@@ -406,6 +437,7 @@ fn asc_event(time_ns: i64, fields: &[&str], radix: u32) -> Line {
         kind: FrameKind::Data,
         fd: false,
         brs: false,
+        dlc: None,
         data: Vec::new(),
     };
     if fields
@@ -446,10 +478,15 @@ fn asc_event(time_ns: i64, fields: &[&str], radix: u32) -> Line {
 
 fn asc_classic(frame: &mut RawFrame, fields: &[&str], radix: u32) -> Option<()> {
     match fields {
-        ["r" | "R", ..] => frame.kind = FrameKind::Remote,
+        ["r" | "R", rest @ ..] => {
+            frame.kind = FrameKind::Remote;
+            // Some versions leave the DLC out.
+            frame.dlc = rest.first().and_then(|dlc| parse_dlc(dlc, radix));
+        }
         ["d" | "D", dlc, data @ ..] => {
-            let len = (parse_digits(dlc, 16)? as usize).min(MAX_CLASSIC_LEN);
-            frame.data = asc_bytes(data, len, radix)?;
+            let dlc = parse_dlc(dlc, radix)?;
+            frame.data = asc_bytes(data, usize::from(dlc).min(MAX_CLASSIC_LEN), radix)?;
+            frame.dlc = Some(dlc);
         }
         _ => return None,
     }
@@ -458,7 +495,10 @@ fn asc_classic(frame: &mut RawFrame, fields: &[&str], radix: u32) -> Option<()> 
 
 fn asc_fd_canoe7(frame: &mut RawFrame, fields: &[&str], radix: u32) -> Option<()> {
     match fields {
-        [_, _, "r" | "R", ..] => frame.kind = FrameKind::Remote,
+        [_, _, "r" | "R", rest @ ..] => {
+            frame.kind = FrameKind::Remote;
+            frame.dlc = rest.first().and_then(|dlc| parse_dlc(dlc, radix));
+        }
         [brs, _esi, "d" | "D", _dlc, len, data @ ..] => {
             frame.fd = true;
             frame.brs = *brs == "1";
@@ -476,7 +516,7 @@ fn asc_fd(frame: &mut RawFrame, fields: &[&str], radix: u32) -> Option<()> {
         [_name, rest @ ..] => rest,
         [] => return None,
     };
-    let [brs, _esi, _dlc, len, data @ ..] = fields else {
+    let [brs, _esi, dlc, len, data @ ..] = fields else {
         return None;
     };
     let len: usize = len.parse().ok()?;
@@ -486,6 +526,9 @@ fn asc_fd(frame: &mut RawFrame, fields: &[&str], radix: u32) -> Option<()> {
     let flags = data.get(len + 2).and_then(|f| parse_digits(f, 16));
     frame.fd = len > MAX_CLASSIC_LEN || flags.is_none_or(|f| f & ASC_FLAG_FD != 0);
     frame.brs = frame.fd && *brs == "1";
+    if !frame.fd {
+        frame.dlc = parse_dlc(dlc, radix);
+    }
     if !frame.fd && flags.is_some_and(|f| f & ASC_FLAG_REMOTE != 0) {
         frame.kind = FrameKind::Remote;
         frame.data.clear();
@@ -646,6 +689,31 @@ End TriggerBlock
                 ("302".into(), Data, true, true, (1..=12).collect()),
             ]
         );
+    }
+
+    #[test]
+    fn keeps_the_recorded_dlc() {
+        let dlcs = |text: &str| -> Vec<u8> {
+            let log = parse(text.as_bytes()).unwrap();
+            assert_eq!(log.skipped, Skipped::default());
+            log.frames.iter().map(|f| f.dlc).collect()
+        };
+        let candump = "\
+(1.0) can0 123#R
+(1.1) can0 123#R4
+(1.2) can0 123#R8_E
+(1.3) can0 123#1122334455667788_F
+(1.4) can0 123#1122
+(1.5) can0 123##0112233445566778899AABBCC";
+        assert_eq!(dlcs(candump), [0, 4, 14, 15, 2, 9]);
+        let asc = "\
+1.0 1 123 Rx r
+1.1 1 123 Rx r 4 Length = 0 BitCount = 0
+1.2 1 123 Rx d F 11 22 33 44 55 66 77 88
+1.3 CANFD 1 Rx 123 0 0 5 0 0 0 10
+1.4 CANFD 1 123 Rx 0 0 r 6
+1.5 CANFD 1 Rx 123 1 0 a 16 1 2 3 4 5 6 7 8 9 a b c d e f 10";
+        assert_eq!(dlcs(asc), [0, 4, 15, 5, 6, 10]);
     }
 
     #[test]

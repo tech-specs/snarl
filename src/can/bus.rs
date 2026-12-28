@@ -117,7 +117,7 @@ fn frame_bits(frame: &Frame, payload: &[u8]) -> Bits {
     if !frame.fd {
         // Reserved bits: r0, and r1 for extended IDs.
         bits.push(0, if frame.id.is_extended() { 2 } else { 1 });
-        bits.push(payload.len() as u32, 4);
+        bits.push(u32::from(frame.dlc), 4);
         for byte in payload {
             bits.push(u32::from(*byte), 8);
         }
@@ -133,11 +133,13 @@ fn frame_bits(frame: &Frame, payload: &[u8]) -> Bits {
     bits.push(u32::from(frame.brs), 1);
     let nominal = bits.count;
     bits.push(0, 1); // ESI
-    bits.push(fd_dlc(payload.len()), 4);
+    bits.push(u32::from(frame.dlc), 4);
     for byte in payload {
         bits.push(u32::from(*byte), 8);
     }
-    // Here stuff bits are at fixed places, so the values do not matter.
+    // Here stuff bits are at fixed places, so the values do not matter. If the
+    // data ends in five equal bits, the first fixed one takes the place of the
+    // usual stuff bit (ISO 11898-1), so there is no `stuff()` as above.
     let rest = bits.count - nominal + fd_checksum_bits(payload.len());
     if frame.brs {
         Bits {
@@ -156,19 +158,6 @@ fn frame_bits(frame: &Frame, payload: &[u8]) -> Bits {
 fn fd_checksum_bits(len: usize) -> u32 {
     let bits: u32 = 4 + if len <= 16 { 17 } else { 21 };
     bits + bits.div_ceil(4)
-}
-
-fn fd_dlc(len: usize) -> u32 {
-    match len {
-        0..=8 => len as u32,
-        9..=12 => 9,
-        13..=16 => 10,
-        17..=20 => 11,
-        21..=24 => 12,
-        25..=32 => 13,
-        33..=48 => 14,
-        _ => 15,
-    }
 }
 
 /// Smallest payload that a frame can carry `len` bytes in.
@@ -366,6 +355,21 @@ mod tests {
         }
         assert_eq!(unstuffed_bits(false, false, 8).nominal, 111);
         assert_eq!(unstuffed_bits(true, false, 8).nominal, 131);
+    }
+
+    #[test]
+    fn stuff_bits_depend_on_the_recorded_dlc() {
+        // Same data, but these DLCs break up or extend runs of equal bits.
+        assert_eq!(bits("1CF#R").nominal, 49);
+        assert_eq!(bits("1CF#R2").nominal, 51);
+        assert_eq!(bits("34B#F00FFFFF29990F0F").nominal, 116);
+        assert_eq!(bits("34B#F00FFFFF29990F0F_D").nominal, 118);
+    }
+
+    #[test]
+    fn fd_data_ending_in_a_run_gets_no_extra_stuff_bit() {
+        // 0x5F ends in five ones, 0x55 does not.
+        assert_eq!(bits("555##05F"), bits("555##055"));
     }
 
     #[test]

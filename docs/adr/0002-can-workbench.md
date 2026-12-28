@@ -53,7 +53,7 @@ decoding and frame lengths are our own code.
   signed, float and multiplexed signals, and long names.
 - Logs: 3,000 random frames written by `python-can` as ASC and as `candump` read
   back identically.
-- Frame lengths: 20,000 random classic and CAN FD frames match a separate
+- Frame lengths: 20,000 random classic, remote and CAN FD frames match a separate
   bit-by-bit model, including stuff bits.
 
 These comparisons were run once and are not part of CI.
