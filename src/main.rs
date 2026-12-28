@@ -8,8 +8,10 @@
 
 mod app;
 mod command;
+mod document;
 mod eval;
 mod node;
+mod storage;
 mod viewer;
 
 use app::SnarlApp;
@@ -26,9 +28,8 @@ fn main() -> eframe::Result {
         "snarl",
         options,
         Box::new(|cc| {
-            // Enable persistence of window state
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(SnarlApp::new(cc)))
+            Ok(Box::new(SnarlApp::new()))
         }),
     )
 }

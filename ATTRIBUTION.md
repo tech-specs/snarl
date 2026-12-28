@@ -10,6 +10,7 @@ Snarl is an open-source project released for everyone to use, study, modify, and
 | [eframe](https://github.com/emilk/egui) | Emil Ernerfeldt | MIT OR Apache-2.0 | Native application framework |
 | [egui-snarl](https://github.com/zakarumych/egui-snarl) | Zakarum (zakarumych) | MIT OR Apache-2.0 | Node-graph canvas and viewer |
 | [serde](https://github.com/serde-rs/serde) | Serde contributors | MIT OR Apache-2.0 | Serialization |
+| [ron](https://github.com/ron-rs/ron) | RON contributors | MIT OR Apache-2.0 | Save file format |
 | [sha2](https://github.com/RustCrypto/hashes) | RustCrypto | MIT OR Apache-2.0 | SHA-256 hashing |
 | [base64](https://github.com/marshallpierce/rust-base64) | Alice Maz, Marshall Pierce, et al. | MIT OR Apache-2.0 | Base64 encode/decode |
 | [hex](https://github.com/KokaKiwi/rust-hex) | KokaKiwi | MIT OR Apache-2.0 | Hex encoding |

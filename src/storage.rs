@@ -1,0 +1,217 @@
+// Versioned save format (RON).
+//
+// Files hold only application-owned types, so egui-snarl can change its
+// internals without breaking saved graphs.
+
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use egui::Pos2;
+use serde::{Deserialize, Serialize};
+
+use crate::command::{Command, PlacedNode};
+use crate::document::{CommandError, GraphDocument};
+use crate::node::{NodeKey, NodeKind, Wire};
+
+/// Bump on any incompatible change, and migrate older versions in [`parse`].
+const VERSION: u32 = 1;
+
+#[derive(Debug)]
+pub enum StorageError {
+    Io(io::Error),
+    Format(String),
+    UnsupportedVersion(u32),
+    InvalidGraph(CommandError),
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StorageError::Io(error) => error.fmt(f),
+            StorageError::Format(message) => write!(f, "not a valid graph file: {message}"),
+            StorageError::UnsupportedVersion(version) => write!(
+                f,
+                "file version {version} is not supported (expected {VERSION})"
+            ),
+            StorageError::InvalidGraph(error) => write!(f, "invalid graph: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+impl From<io::Error> for StorageError {
+    fn from(error: io::Error) -> Self {
+        StorageError::Io(error)
+    }
+}
+
+#[derive(Deserialize)]
+struct Header {
+    version: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GraphFile {
+    version: u32,
+    nodes: Vec<SavedNode>,
+    wires: Vec<Wire>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedNode {
+    key: NodeKey,
+    kind: NodeKind,
+    pos: (f32, f32),
+    open: bool,
+}
+
+pub fn save(doc: &GraphDocument, path: &Path) -> Result<(), StorageError> {
+    let text = serialize(doc)?;
+    // Write next to the target and rename, so a failure keeps the old file.
+    let mut temp_name = path.as_os_str().to_owned();
+    temp_name.push(format!(".{}.tmp", std::process::id()));
+    let temp = PathBuf::from(temp_name);
+    let written = fs::File::create_new(&temp).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    match written.and_then(|()| fs::rename(&temp, path)) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                let _ = fs::remove_file(&temp);
+            }
+            Err(error.into())
+        }
+    }
+}
+
+pub fn load(path: &Path) -> Result<GraphDocument, StorageError> {
+    parse(&fs::read_to_string(path)?)
+}
+
+fn serialize(doc: &GraphDocument) -> Result<String, StorageError> {
+    let file = GraphFile {
+        version: VERSION,
+        nodes: doc
+            .nodes()
+            .into_iter()
+            .map(|node| SavedNode {
+                key: node.key,
+                kind: node.kind,
+                pos: node.pos.into(),
+                open: node.open,
+            })
+            .collect(),
+        wires: doc.wires(),
+    };
+    ron::ser::to_string_pretty(&file, ron::ser::PrettyConfig::default())
+        .map_err(|e| StorageError::Format(e.to_string()))
+}
+
+fn parse(text: &str) -> Result<GraphDocument, StorageError> {
+    let format_error = |e: ron::error::SpannedError| StorageError::Format(e.to_string());
+    // Read the version first: other versions may not match `GraphFile`.
+    let header: Header = ron::from_str(text).map_err(format_error)?;
+    if header.version != VERSION {
+        return Err(StorageError::UnsupportedVersion(header.version));
+    }
+    let file: GraphFile = ron::from_str(text).map_err(format_error)?;
+
+    let mut doc = GraphDocument::default();
+    for node in file.nodes {
+        let pos = Pos2::from(node.pos);
+        if !pos.is_finite() {
+            return Err(StorageError::Format("node position is not finite".into()));
+        }
+        doc.execute(Command::AddNode(PlacedNode {
+            key: node.key,
+            kind: node.kind,
+            pos,
+            open: node.open,
+        }))
+        .map_err(StorageError::InvalidGraph)?;
+    }
+    let wire_count = file.wires.len();
+    for wire in file.wires {
+        doc.execute(Command::Connect(wire))
+            .map_err(StorageError::InvalidGraph)?;
+    }
+    // Connecting replaces, so a shortfall means two wires shared an input.
+    if doc.wires().len() != wire_count {
+        return Err(StorageError::Format(
+            "an input has more than one wire".into(),
+        ));
+    }
+    doc.clear_history();
+    Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"(
+        version: 1,
+        nodes: [
+            (key: (3), kind: TextInput(value: "hi"), pos: (1.0, 2.0), open: true),
+            (key: (7), kind: Sha256, pos: (3.0, 4.0), open: false),
+        ],
+        wires: [(from: (3), output: 0, to: (7), input: 0)],
+    )"#;
+
+    #[test]
+    fn round_trips() {
+        let mut doc = parse(SAMPLE).unwrap();
+        assert!(!doc.can_undo());
+        assert_eq!(doc.new_key(), NodeKey(8));
+        let text = serialize(&doc).unwrap();
+        assert_eq!(serialize(&parse(&text).unwrap()).unwrap(), text);
+        assert!(!doc.nodes()[1].open);
+    }
+
+    #[test]
+    fn rejects_bad_files() {
+        let error = |from: &str, to: &str| {
+            assert!(SAMPLE.contains(from));
+            parse(&SAMPLE.replace(from, to)).err().unwrap()
+        };
+        assert!(matches!(
+            parse("(version: 2, something_new: [1])").err().unwrap(),
+            StorageError::UnsupportedVersion(2)
+        ));
+        assert!(matches!(
+            error("key: (7)", "key: (3)"),
+            StorageError::InvalidGraph(CommandError::DuplicateNode(_))
+        ));
+        assert!(matches!(
+            error("to: (7)", "to: (9)"),
+            StorageError::InvalidGraph(CommandError::UnknownNode(_))
+        ));
+        assert!(matches!(error("1.0", "NaN"), StorageError::Format(_)));
+        assert!(matches!(
+            error(
+                "input: 0)]",
+                "input: 0), (from: (3), output: 0, to: (7), input: 0)]"
+            ),
+            StorageError::Format(_)
+        ));
+        assert!(parse("not a graph").is_err());
+    }
+
+    #[test]
+    fn saves_over_existing_file_without_leftovers() {
+        let dir = std::env::temp_dir().join(format!("snarl-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("graph.ron");
+        let doc = parse(SAMPLE).unwrap();
+        save(&GraphDocument::default(), &path).unwrap();
+        save(&doc, &path).unwrap();
+        assert_eq!(load(&path).unwrap().nodes().len(), 2);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
