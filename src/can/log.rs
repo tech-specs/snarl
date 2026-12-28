@@ -156,18 +156,36 @@ fn ids_of(frames: &[Frame]) -> BTreeSet<CanId> {
 /// Reads a log, detecting its format.
 pub fn parse(bytes: &[u8]) -> Result<FrameLog, String> {
     let text = String::from_utf8_lossy(bytes);
-    let first = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .ok_or("the file is empty")?;
+    if text.trim().is_empty() {
+        return Err("the file is empty".to_owned());
+    }
     let mut log = Builder::default();
-    if first.starts_with('(') {
+    if is_candump(&text) {
         parse_candump(&text, &mut log)?;
     } else {
         parse_asc(&text, &mut log)?;
     }
     log.finish()
+}
+
+/// Tells `candump` from ASC by the first line that is clearly one of them, so
+/// that damaged lines before it do not matter.
+fn is_candump(text: &str) -> bool {
+    for line in text.lines() {
+        if candump_frame(line).is_some() {
+            return true;
+        }
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        let Some((first, rest)) = fields.split_first() else {
+            continue;
+        };
+        let is_frame = |time| matches!(asc_event(time, rest, 16), Line::Frame(_));
+        if first.eq_ignore_ascii_case("base") || parse_time(first).is_some_and(is_frame) {
+            return false;
+        }
+    }
+    // No line is readable. This decides which lines the error message counts.
+    text.trim_start().starts_with('(')
 }
 
 /// What a line of a log turned out to be.
@@ -736,6 +754,20 @@ End TriggerBlock
 1.4 CANFD 1 123 Rx 0 0 r 6
 1.5 CANFD 1 Rx 123 1 0 a 16 1 2 3 4 5 6 7 8 9 a b c d e f 10";
         assert_eq!(dlcs(asc), [0, 4, 15, 5, 6, 10]);
+    }
+
+    #[test]
+    fn a_damaged_first_line_does_not_hide_the_format() {
+        let candump = "1.0) can0 123#01\n(2.0) can0 123#02";
+        let log = parse(candump.as_bytes()).unwrap();
+        assert_eq!((log.frames.len(), log.skipped.count), (1, 1));
+
+        let cut_off = "2.0 can0 123#01\n(3.0) can0 123#02";
+        let log = parse(cut_off.as_bytes()).unwrap();
+        assert_eq!((log.frames.len(), log.skipped.count), (1, 1));
+
+        let asc = "(damaged\n0.5 1 123 Rx d 1 01";
+        assert_eq!(parse(asc.as_bytes()).unwrap().frames.len(), 1);
     }
 
     #[test]

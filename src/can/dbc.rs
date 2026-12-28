@@ -3,6 +3,8 @@
 // The can-dbc crate reads the file; this module resolves what decoding needs
 // (number formats, multiplexing) and extracts the values.
 
+use std::collections::BTreeSet;
+
 use can_dbc::{
     AttributeValue, ByteOrder, Dbc, MessageId, MultiplexIndicator, SignalExtendedValueType,
     ValueType,
@@ -102,11 +104,25 @@ impl Database {
 
         let mut points = Vec::new();
         let mut dropped = 0;
-        let frames = log
-            .frames
-            .iter()
-            .filter(|f| f.kind == FrameKind::Data && f.id == message.id);
-        for frame in frames {
+        let frames = || {
+            log.frames
+                .iter()
+                .filter(|f| f.kind == FrameKind::Data && f.id == message.id)
+        };
+        // The same ID on two buses can be two different things.
+        let channels: BTreeSet<u16> = frames().map(|f| f.channel).collect();
+        if channels.len() > 1 {
+            let names: Vec<&str> = channels
+                .iter()
+                .map(|c| log.channels[usize::from(*c)].as_str())
+                .collect();
+            return Err(format!(
+                "{} is on several channels ({}); choose one with a Filter Frames node",
+                message.name,
+                names.join(", ")
+            ));
+        }
+        for frame in frames() {
             let payload = log.payload(frame);
             let value = match message.is_present(signal, payload) {
                 Some(true) => signal.value(payload),
@@ -257,18 +273,9 @@ impl Message {
 
     /// Number of payload bits that some signal uses, in a payload of `len` bytes.
     pub fn used_bits(&self, len: usize) -> usize {
-        let mut used = vec![false; len * 8];
-        for signal in &self.signals {
-            if signal.check().is_err() {
-                continue;
-            }
-            for bit in signal.bits() {
-                if let Some(slot) = used.get_mut(bit) {
-                    *slot = true;
-                }
-            }
-        }
-        used.into_iter().filter(|u| *u).count()
+        (0..len * 8)
+            .filter(|bit| self.signals.iter().any(|s| s.covers(*bit)))
+            .count()
     }
 }
 
@@ -303,6 +310,19 @@ impl Signal {
                 start + size - 1 - i
             }
         })
+    }
+
+    /// Whether the signal uses a payload bit. Also for signals that are too wide
+    /// to decode, because they still take up space.
+    fn covers(&self, bit: usize) -> bool {
+        // Big endian signals are contiguous if bytes are read from the top.
+        let from_top = |bit: usize| bit / 8 * 8 + (7 - bit % 8);
+        let (first, bit) = if self.big_endian {
+            (from_top(self.start), from_top(bit))
+        } else {
+            (self.start, bit)
+        };
+        (first..first.saturating_add(self.size)).contains(&bit)
     }
 
     /// The unscaled bits, or `None` if the payload is too short.
@@ -397,6 +417,15 @@ SIG_VALTYPE_ 2566844672 Ratio : 1;
     }
 
     #[test]
+    fn channels_are_not_mixed_into_one_signal() {
+        let log = "(1.0) can0 100#0201\n(2.0) can1 100#0301\n(3.0) can1 18FEF100#010A";
+        let error = values("Engine", "Speed", log).unwrap_err();
+        assert!(error.contains("can0, can1"), "{error}");
+        // Other messages on a second channel do no harm.
+        assert_eq!(values("Mixed", "A", log), Ok((vec![10.0], 0)));
+    }
+
+    #[test]
     fn long_names_replace_the_shortened_ones() {
         let text = format!(
             "{DBC}BA_DEF_ BO_ \"SystemMessageLongSymbol\" STRING ;\n\
@@ -420,6 +449,19 @@ SIG_VALTYPE_ 2566844672 Ratio : 1;
         // A and B share their bits.
         assert_eq!(database.message("Mixed").unwrap().used_bits(8), 48);
         assert_eq!(database.message("Mixed").unwrap().used_bits(1), 8);
+    }
+
+    #[test]
+    fn counts_bits_of_signals_too_wide_to_decode() {
+        let used = |signal: &str| {
+            let text = DBC.replace("0|16@1+", signal);
+            let database = Database::parse(text.as_bytes()).unwrap();
+            database.message("Engine").unwrap().used_bits(64)
+        };
+        // Torque and Temp are before bit 40.
+        assert_eq!(used("40|376@1+"), 20 + 376);
+        assert_eq!(used("47|376@0+"), 20 + 376);
+        assert_eq!(used("40|18446744073709551615@1+"), 20 + 512 - 40);
     }
 
     #[test]

@@ -26,7 +26,7 @@ Analyze recorded CAN traffic by wiring nodes together:
 | CAN Log | Reads `candump -l` and Vector ASC logs, including CAN FD. Damaged lines are counted, not fatal. |
 | DBC File | Reads message and signal definitions. |
 | Filter Frames | Keeps chosen IDs, ID ranges or one channel. |
-| Decode Signal | Turns frames into one signal's values in real units. |
+| Decode Signal | Turns frames into one signal's values in real units. If a message is on several channels, choose one with Filter Frames first. |
 | Smooth Signal | Median, moving average or low-pass. |
 | Plot | Shows up to four signals over time, with one chart per unit. |
 | Bus Load | Average and peak load, and the share of each ID, counting real stuff bits. |
