@@ -10,6 +10,8 @@ use crate::node::{NodeKey, NodeKind, Value, Wire};
 #[derive(Clone, Debug, PartialEq)]
 pub enum EvalError {
     MissingInput(usize),
+    /// The node still needs a choice from the user.
+    MissingSetting(&'static str),
     /// A connected source has no value; the cause is shown on that node.
     Upstream,
     Failed(String),
@@ -21,6 +23,7 @@ impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EvalError::MissingInput(i) => write!(f, "input {} is not connected", i + 1),
+            EvalError::MissingSetting(what) => f.write_str(what),
             EvalError::Upstream => f.write_str("upstream node has an error"),
             EvalError::Failed(message) => f.write_str(message),
             EvalError::Cycle => f.write_str("blocked by a cycle"),
@@ -113,11 +116,17 @@ impl Evaluator {
     fn compute(&self, kind: &NodeKind, inputs: &[Option<NodeKey>]) -> Result<Value, EvalError> {
         let mut values = Vec::with_capacity(inputs.len());
         for (port, source) in inputs.iter().enumerate() {
-            let source = source.ok_or(EvalError::MissingInput(port))?;
-            match self.results.get(&source) {
-                Some(Ok(value)) => values.push(value),
-                _ => return Err(EvalError::Upstream),
-            }
+            values.push(match source {
+                Some(source) => match self.results.get(source) {
+                    Some(Ok(value)) => Some(value),
+                    _ => return Err(EvalError::Upstream),
+                },
+                None if kind.is_optional(port) => None,
+                None => return Err(EvalError::MissingInput(port)),
+            });
+        }
+        if let Some(what) = kind.missing_setting() {
+            return Err(EvalError::MissingSetting(what));
         }
         kind.evaluate(&values).map_err(EvalError::Failed)
     }

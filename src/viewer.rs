@@ -7,24 +7,23 @@
 // The viewer never changes the graph it is handed: it emits commands, which
 // the document validates and applies after drawing.
 
-use egui::{Color32, TextEdit, Ui};
+use egui::{Color32, Ui};
 use egui_snarl::{
     ui::{PinInfo, SnarlPin, SnarlViewer},
     InPin, NodeId, OutPin, Snarl,
 };
 
+use crate::body::{self, FileAction};
 use crate::command::Command;
 use crate::document::wire_between;
-use crate::eval::{EvalError, Results};
-use crate::node::{NodeInstance, NodeKind, PortType};
-
-const PREVIEW_CHARS: usize = 2000;
-const SUMMARY_CHARS: usize = 24;
-const BODY_WIDTH: f32 = 220.0;
+use crate::eval::Results;
+use crate::node::{NodeInstance, NodeKey, PortType, Value};
 
 pub struct ConverterViewer<'a> {
     pub results: &'a Results,
     pub commands: &'a mut Vec<Command>,
+    /// Requests for the application, which can open dialogs after drawing.
+    pub files: &'a mut Vec<(NodeKey, FileAction)>,
 }
 
 impl SnarlViewer<NodeInstance> for ConverterViewer<'_> {
@@ -67,41 +66,31 @@ impl SnarlViewer<NodeInstance> for ConverterViewer<'_> {
     fn show_body(
         &mut self,
         node: NodeId,
-        _inputs: &[InPin],
+        inputs: &[InPin],
         _outputs: &[OutPin],
         ui: &mut Ui,
         snarl: &mut Snarl<NodeInstance>,
     ) {
         let NodeInstance { key, kind } = &snarl[node];
-        if let NodeKind::TextInput { value } = kind {
-            ui.set_min_width(BODY_WIDTH);
-            let mut text = value.clone();
-            let edit = TextEdit::multiline(&mut text)
-                .desired_rows(2)
-                .desired_width(BODY_WIDTH);
-            if ui.add(edit).changed() {
-                self.commands.push(Command::SetText { key: *key, text });
-            }
-            return;
-        }
+        let values: Vec<Option<&Value>> = inputs
+            .iter()
+            .map(|pin| {
+                let source = snarl.get_node(pin.remotes.first()?.node)?;
+                self.results.get(&source.key)?.as_ref().ok()
+            })
+            .collect();
         ui.vertical(|ui| {
-            ui.set_max_width(BODY_WIDTH);
-            match self.results.get(key) {
-                Some(Ok(value)) if *kind == NodeKind::Preview => {
-                    ui.monospace(value.preview(PREVIEW_CHARS));
-                }
-                Some(Ok(value)) => {
-                    ui.weak(value.preview(SUMMARY_CHARS));
-                }
-                Some(Err(error @ EvalError::Failed(_) | error @ EvalError::Cycle)) => {
-                    ui.colored_label(ui.visuals().error_fg_color, error.to_string());
-                }
-                // Merely incomplete, not wrong.
-                Some(Err(error)) => {
-                    ui.weak(error.to_string());
-                }
-                None => {}
+            let mut edited = kind.clone();
+            let response = body::settings(ui, &mut edited, &values);
+            if response.changed {
+                self.commands.push(Command::Configure {
+                    key: *key,
+                    kind: edited,
+                });
             }
+            let export = body::result(ui, kind, self.results.get(key));
+            let requested = response.file.into_iter().chain(export);
+            self.files.extend(requested.map(|action| (*key, action)));
         });
     }
 
@@ -152,7 +141,7 @@ impl SnarlViewer<NodeInstance> for ConverterViewer<'_> {
 
 fn port_pin(ui: &mut Ui, ports: &[PortType], index: usize) -> PinInfo {
     let ty = ports.get(index).copied().unwrap_or(PortType::Any);
-    ui.label(format!("{ty:?}"));
+    ui.label(ty.label());
     PinInfo::circle().with_fill(color_for_type(ty))
 }
 
@@ -161,6 +150,9 @@ fn color_for_type(ty: PortType) -> Color32 {
         PortType::Text => Color32::from_rgb(100, 180, 255),
         PortType::Bytes => Color32::from_rgb(255, 160, 80),
         PortType::Hash => Color32::from_rgb(180, 120, 255),
+        PortType::Frames => Color32::from_rgb(110, 210, 120),
+        PortType::Dbc => Color32::from_rgb(240, 210, 90),
+        PortType::Signal => Color32::from_rgb(240, 120, 150),
         PortType::Any => Color32::GRAY,
     }
 }
