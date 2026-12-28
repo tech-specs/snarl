@@ -14,7 +14,7 @@ This product includes software developed by the following projects and authors:
 - serde — Serde contributors
   Licensed under the MIT License and Apache License 2.0.
 
-- sha2, base64, hex, and other crates from the Rust ecosystem
+- ron, sha2, base64, hex, and other crates from the Rust ecosystem
   Used under their respective open-source licenses.
 
 Inspiration:
