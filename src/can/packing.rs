@@ -17,7 +17,10 @@ const MAX_SPREAD: f64 = 0.5;
 
 struct Candidate<'a> {
     message: &'a Message,
-    frames: usize,
+    /// Usual time between two frames.
+    period_ns: i64,
+    first_ns: i64,
+    last_ns: i64,
     fd: bool,
     /// Current bus time, without stuff bits.
     ns: i64,
@@ -66,10 +69,10 @@ pub fn plan(
             unknown += 1;
             continue;
         };
-        if !is_periodic(log, &indices) {
+        let (Some(period_ns), [first, .., last]) = (period(log, &indices), &indices[..]) else {
             irregular += 1;
             continue;
-        }
+        };
         let frames = || indices.iter().map(|i| &log.frames[*i]);
         let longest = frames().map(|f| log.payload(f).len()).max().unwrap_or(0);
         groups
@@ -77,7 +80,9 @@ pub fn plan(
             .or_default()
             .push(Candidate {
                 message,
-                frames: indices.len(),
+                period_ns,
+                first_ns: log.frames[*first].time_ns,
+                last_ns: log.frames[*last].time_ns,
                 fd: frames().any(|f| f.fd),
                 ns: frames()
                     .map(|f| frame_ns(rates, id, f.fd, f.brs, log.payload(f).len()))
@@ -91,14 +96,20 @@ pub fn plan(
     for ((channel, sender), candidates) in groups {
         for bin in pack(candidates, capacity * 8, tolerance_percent) {
             let before: i64 = bin.iter().map(|c| c.ns).sum();
-            // As often as the fastest one, so no signal gets slower.
-            let frames = bin.iter().map(|c| c.frames).max().unwrap_or(0);
             let bytes = bin.iter().map(|c| c.used_bits).sum::<usize>().div_ceil(8);
             // Keep the highest priority among them, which is the lowest ID.
             let id = bin.iter().map(|c| c.message.id).min_by_key(priority);
-            let (Some(id), Ok(count)) = (id, i64::try_from(frames)) else {
+            // As often as the fastest one, so no signal gets slower.
+            let period_ns = bin.iter().map(|c| c.period_ns).min();
+            let first_ns = bin.iter().map(|c| c.first_ns).min();
+            let last_ns = bin.iter().map(|c| c.last_ns).max();
+            let (Some(id), Some(period_ns), Some(first_ns), Some(last_ns)) =
+                (id, period_ns, first_ns, last_ns)
+            else {
                 continue;
             };
+            // Sent for as long as any of them is.
+            let count = (last_ns - first_ns + period_ns / 2) / period_ns + 1;
             let after = count * frame_ns(rates, id, fd, fd, padded_len(bytes));
             if bin.len() < 2 || after >= before {
                 continue;
@@ -108,7 +119,7 @@ pub fn plan(
             let row = vec![
                 log.channels[usize::from(channel)].clone(),
                 sender.to_owned(),
-                format!("{:.1}", frames as f64 * 1e9 / log.span_ns as f64),
+                format!("{:.1}", 1e9 / period_ns as f64),
                 bytes.to_string(),
                 format!("{:.2}", percent(before, log.span_ns)),
                 format!("{:.2}", percent(after, log.span_ns)),
@@ -171,10 +182,10 @@ fn priority(id: &CanId) -> (u32, bool, u32) {
     }
 }
 
-/// Whether the time between frames is steady, ignoring a few outliers.
-fn is_periodic(log: &FrameLog, indices: &[usize]) -> bool {
+/// The median time between frames, if it is steady apart from a few outliers.
+fn period(log: &FrameLog, indices: &[usize]) -> Option<i64> {
     if indices.len() < MIN_FRAMES {
-        return false;
+        return None;
     }
     let mut gaps: Vec<i64> = indices
         .windows(2)
@@ -183,7 +194,8 @@ fn is_periodic(log: &FrameLog, indices: &[usize]) -> bool {
     gaps.sort_unstable();
     let at = |fraction: f64| gaps[((gaps.len() - 1) as f64 * fraction) as usize];
     let median = at(0.5);
-    median > 0 && (at(0.9) - at(0.1)) as f64 <= MAX_SPREAD * median as f64
+    let steady = (at(0.9) - at(0.1)) as f64 <= MAX_SPREAD * median as f64;
+    (median > 0 && steady).then_some(median)
 }
 
 /// Groups messages of similar rate and fills frames, largest message first.
@@ -194,11 +206,11 @@ fn pack(
 ) -> Vec<Vec<Candidate>> {
     // A CAN FD message does not fit a plan for classic frames.
     candidates.retain(|c| c.used_bits > 0 && (capacity_bits > 64 || !c.fd));
-    candidates.sort_by_key(|c| std::cmp::Reverse(c.frames));
+    candidates.sort_by_key(|c| c.period_ns);
     let mut bins: Vec<Vec<Candidate>> = Vec::new();
-    while let Some(fastest) = candidates.first().map(|c| c.frames) {
-        let slowest = fastest as f64 * (1.0 - f64::from(tolerance_percent) / 100.0);
-        let split = candidates.partition_point(|c| c.frames as f64 >= slowest);
+    while let Some(shortest) = candidates.first().map(|c| c.period_ns) {
+        let longest = shortest as f64 / (1.0 - f64::from(tolerance_percent) / 100.0);
+        let split = candidates.partition_point(|c| c.period_ns as f64 <= longest);
         let rest = candidates.split_off(split);
         let mut similar = std::mem::replace(&mut candidates, rest);
         similar.sort_by_key(|c| std::cmp::Reverse(c.used_bits));
@@ -284,8 +296,42 @@ mod tests {
                 .len()
         };
         assert_eq!(rows(20), 0);
-        // Sent five times as often, the slow message costs more than it saves.
+        // Even five times as often, one more byte costs less than its own frame.
         assert_eq!(rows(99), 1);
+    }
+
+    /// Rows of the plan for messages sent `(id, from_ms, period_ms, count)`.
+    fn plan_for(messages: &[(u32, u32, u32, u32)], tolerance_percent: u32) -> Vec<Vec<String>> {
+        let mut text = String::new();
+        for (id, from, period, count) in messages {
+            for i in 0..*count {
+                let ms = from + i * period;
+                text += &format!("({}.{:03}) can0 {id:03X}#01\n", ms / 1000, ms % 1000);
+            }
+        }
+        let log = log::parse(text.as_bytes()).unwrap();
+        let rates = BitRates::default();
+        plan(&log, &sample().1, rates, false, tolerance_percent)
+            .unwrap()
+            .rows
+    }
+
+    #[test]
+    fn equal_frame_counts_are_not_equal_rates() {
+        // 100 frames each, at 100 Hz for one second and at 10 Hz for ten.
+        let messages = [(0x100, 0, 10, 100), (0x101, 0, 100, 100)];
+        assert!(plan_for(&messages, 20).is_empty());
+    }
+
+    #[test]
+    fn merged_frames_cover_the_time_of_all_messages() {
+        // Same rate, but one stops long before the other starts.
+        let apart = [(0x100, 0, 10, 100), (0x101, 9000, 10, 100)];
+        assert!(plan_for(&apart, 20).is_empty());
+        let overlapping = [(0x100, 0, 10, 100), (0x101, 100, 10, 100)];
+        let rows = plan_for(&overlapping, 20);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][2], "100.0");
     }
 
     #[test]

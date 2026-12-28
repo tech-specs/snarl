@@ -102,7 +102,7 @@ pub fn settings(ui: &mut Ui, kind: &mut NodeKind, inputs: &[Option<&Value>]) -> 
             tolerance_percent,
         } => {
             *changed |= rate_settings(ui, rates);
-            *changed |= number(ui, "Rate difference up to", tolerance_percent, 0..=99, " %");
+            *changed |= number(ui, "Rate difference up to", tolerance_percent, 1..=99, " %");
             *changed |= ui.checkbox(fd, "Merge into CAN FD frames").changed();
         }
         NodeKind::Uppercase
