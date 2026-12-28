@@ -46,6 +46,9 @@ pub struct GraphDocument {
     ids: HashMap<NodeKey, NodeId>,
     next_key: u64,
     history: History,
+    /// Wires the widget detached at the start of a drag that is still going on.
+    /// Recorded once the drag ends, together with what it led to.
+    detached: Vec<Wire>,
     evaluator: Evaluator,
 }
 
@@ -70,19 +73,60 @@ impl GraphDocument {
         &mut self,
         commands: impl IntoIterator<Item = Command>,
     ) -> Vec<CommandError> {
-        let mut step = Vec::new();
+        self.finish_detach();
+        self.run(commands, &[])
+    }
+
+    /// Runs commands as one step. `detached` are wires a drag just took off:
+    /// they belong to this step, and a rejected connection puts its wire back.
+    fn run(
+        &mut self,
+        commands: impl IntoIterator<Item = Command>,
+        detached: &[Wire],
+    ) -> Vec<CommandError> {
+        let mut step: Vec<Edit> = detached.iter().copied().map(Edit::Disconnect).collect();
         let mut errors = Vec::new();
         for command in commands {
-            match self.plan(command) {
-                Ok(edits) => {
-                    edits.iter().for_each(|edit| self.apply(edit));
-                    step.extend(edits);
+            let wanted = match &command {
+                Command::Connect(wire) => Some(*wire),
+                _ => None,
+            };
+            let mut planned = self.plan(command);
+            if let Err(error) = planned {
+                errors.push(error);
+                // Dragging moves one end of a wire, so the other end matches.
+                let original = wanted.and_then(|wanted| {
+                    detached.iter().find(|wire| {
+                        (wire.from, wire.output) == (wanted.from, wanted.output)
+                            || (wire.to, wire.input) == (wanted.to, wanted.input)
+                    })
+                });
+                // Checked again: another wire of this drag may have moved.
+                planned = match original {
+                    Some(wire) => self.plan_connect(*wire),
+                    None => continue,
+                };
+            }
+            for edit in planned.unwrap_or_default() {
+                self.apply(&edit);
+                match edit {
+                    // Back where it was: neither edit happened.
+                    Edit::Connect(wire) if detached.contains(&wire) => {
+                        step.retain(|e| !matches!(e, Edit::Disconnect(w) if *w == wire));
+                    }
+                    edit => step.push(edit),
                 }
-                Err(error) => errors.push(error),
             }
         }
         self.history.record(step);
         errors
+    }
+
+    /// Records wires left detached by a drag as an undo step of their own.
+    fn finish_detach(&mut self) {
+        let detached = std::mem::take(&mut self.detached);
+        self.history
+            .record(detached.into_iter().map(Edit::Disconnect).collect());
     }
 
     /// Lets the graph widget draw, then takes over whatever it did.
@@ -104,7 +148,7 @@ impl GraphDocument {
         let mut step = Vec::new();
         for wire in wires_before.difference(&wires_after) {
             self.evaluator.mark_dirty(wire.to);
-            step.push(Edit::Disconnect(*wire));
+            self.detached.push(*wire);
         }
         for wire in wires_after.difference(&wires_before) {
             // Not validated yet: take it out and send it through `execute_all`.
@@ -118,16 +162,22 @@ impl GraphDocument {
             }
         }
         self.history.record(step);
-        self.execute_all(commands)
+        if commands.is_empty() {
+            return Vec::new();
+        }
+        let detached = std::mem::take(&mut self.detached);
+        self.run(commands, &detached)
     }
 
     pub fn undo(&mut self) {
+        self.finish_detach();
         for edit in self.history.undo() {
             self.apply(&edit);
         }
     }
 
     pub fn redo(&mut self) {
+        self.finish_detach();
         for edit in self.history.redo() {
             self.apply(&edit);
         }
@@ -143,10 +193,12 @@ impl GraphDocument {
 
     /// Ends the current undo step (end of a drag, pause in typing).
     pub fn seal_history(&mut self) {
+        self.finish_detach();
         self.history.seal();
     }
 
     pub fn clear_history(&mut self) {
+        self.detached.clear();
         self.history = History::default();
     }
 
@@ -163,6 +215,7 @@ impl GraphDocument {
 
     /// Replaces the content with `other`'s, as one undoable step.
     pub fn replace_with(&mut self, other: &GraphDocument) {
+        self.finish_detach();
         let step: Vec<Edit> = self
             .wires()
             .into_iter()
@@ -594,6 +647,71 @@ mod tests {
         assert_ne!(snapshot(&doc), before);
         doc.undo();
         assert_eq!(snapshot(&doc), before);
+    }
+
+    /// Ctrl/Cmd-drags the wires off an input, then drops them as `connect`.
+    fn drag_input(doc: &mut GraphDocument, old: Wire, connect: Wire) -> Vec<CommandError> {
+        let (_, pin) = doc.pins(&old).unwrap();
+        doc.show(|snarl, _, _| {
+            snarl.drop_inputs(pin);
+        });
+        doc.show(|_, _, _| {}); // still dragging
+        let errors = doc.show(|_, _, commands| commands.push(Command::Connect(connect)));
+        doc.seal_history();
+        errors
+    }
+
+    #[test]
+    fn rejected_reconnect_puts_the_wire_back() {
+        let (mut doc, [a, b, c]) = chain();
+        doc.clear_history();
+        let before = snapshot(&doc);
+        for target in [wire(b, b), wire(b, a), wire(b, c)] {
+            drag_input(&mut doc, wire(b, c), target);
+            assert_eq!(snapshot(&doc), before);
+            assert!(!doc.can_undo(), "nothing changed");
+        }
+        assert_eq!(result(&mut doc, c), ok("ab"));
+    }
+
+    #[test]
+    fn moving_a_wire_is_one_step() {
+        let (mut doc, [a, b, c]) = chain();
+        doc.execute(Command::Disconnect(wire(b, c))).unwrap();
+        doc.clear_history();
+        let before = snapshot(&doc);
+        assert_eq!(drag_input(&mut doc, wire(a, b), wire(a, c)), []);
+        assert_eq!(doc.wires(), [wire(a, c)]);
+        doc.undo();
+        assert_eq!(snapshot(&doc), before);
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn moving_several_wires_restores_only_the_rejected() {
+        // a feeds b and c; b also feeds d. Moving both of a's wires to d is a
+        // cycle for b but fine for c.
+        let mut doc = GraphDocument::default();
+        let a = add(&mut doc, text("a"));
+        let [b, c, d] = [(); 3].map(|()| add(&mut doc, NodeKind::Uppercase));
+        for w in [wire(a, b), wire(a, c), wire(b, d)] {
+            doc.execute(Command::Connect(w)).unwrap();
+        }
+        doc.clear_history();
+        let before = snapshot(&doc);
+        let (pin, _) = doc.pins(&wire(a, b)).unwrap();
+        doc.show(|snarl, _, _| {
+            snarl.drop_outputs(pin);
+        });
+        let errors = doc.show(|_, _, commands| {
+            commands.extend([wire(d, b), wire(d, c)].map(Command::Connect));
+        });
+        assert_eq!(errors, [CommandError::WouldCreateCycle]);
+        assert_eq!(doc.wires(), [wire(a, b), wire(b, d), wire(d, c)]);
+        doc.undo();
+        assert_eq!(snapshot(&doc), before);
+        doc.redo();
+        assert_eq!(doc.wires(), [wire(a, b), wire(b, d), wire(d, c)]);
     }
 
     #[test]

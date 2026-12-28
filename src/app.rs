@@ -161,8 +161,9 @@ impl SnarlApp {
 
     fn graph_panel(&mut self, ui: &mut Ui) {
         let mut typed = false;
-        // Not during a drag: that has to stay one step.
-        let (now, dragging) = ui.input(|i| (i.time, i.pointer.any_down()));
+        // Not during a drag, including its last frame: that has to stay one step.
+        let (now, dragging) =
+            ui.input(|i| (i.time, i.pointer.any_down() || i.pointer.any_released()));
         if !dragging && now - self.last_typed > TYPING_PAUSE_SECONDS {
             self.document.seal_history();
         }

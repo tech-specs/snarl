@@ -22,6 +22,8 @@ went stale, and port types were never enforced.
 - egui-snarl also changes the graph without asking the viewer: dragging moves
   nodes, and Ctrl/Cmd-dragging a pin drops its wires. `GraphDocument::show`
   compares the graph before and after drawing and records those changes too.
+- Moving a wire by Ctrl/Cmd-drag is one undo step. If the new connection is
+  rejected, the original wire is put back; dropping on empty canvas detaches it.
 - Connections need compatible types and must not create a cycle. A new wire
   replaces the one already on an input.
 - Only lossless conversions are implicit (text to UTF-8 bytes, hash to hex
