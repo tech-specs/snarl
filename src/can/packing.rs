@@ -47,14 +47,19 @@ pub fn plan(
     let mut total_ns: BTreeMap<u16, i64> = BTreeMap::new();
     let mut by_id: BTreeMap<(u16, CanId), Vec<usize>> = BTreeMap::new();
     for (index, frame) in log.frames.iter().enumerate() {
+        // How much of a frame an error cut off is unknown.
+        if frame.kind == FrameKind::Error {
+            continue;
+        }
+        let len = log.payload(frame).len();
+        *total_ns.entry(frame.channel).or_default() +=
+            frame_ns(rates, frame.id, frame.fd, frame.brs, len);
+        // Remote frames take time on the bus but have no data to merge.
         if frame.kind == FrameKind::Data {
             by_id
                 .entry((frame.channel, frame.id))
                 .or_default()
                 .push(index);
-            let len = log.payload(frame).len();
-            *total_ns.entry(frame.channel).or_default() +=
-                frame_ns(rates, frame.id, frame.fd, frame.brs, len);
         }
     }
 
@@ -209,8 +214,8 @@ fn pack(
     candidates.sort_by_key(|c| c.period_ns);
     let mut bins: Vec<Vec<Candidate>> = Vec::new();
     while let Some(shortest) = candidates.first().map(|c| c.period_ns) {
-        let longest = shortest as f64 / (1.0 - f64::from(tolerance_percent) / 100.0);
-        let split = candidates.partition_point(|c| c.period_ns as f64 <= longest);
+        let split =
+            candidates.partition_point(|c| similar_rate(shortest, c.period_ns, tolerance_percent));
         let rest = candidates.split_off(split);
         let mut similar = std::mem::replace(&mut candidates, rest);
         similar.sort_by_key(|c| std::cmp::Reverse(c.used_bits));
@@ -227,6 +232,13 @@ fn pack(
         }
     }
     bins
+}
+
+/// Whether a period's rate is at most the tolerance below that of the shortest
+/// one. Whole numbers, so that an exact match of the limit counts.
+fn similar_rate(shortest_ns: i64, period_ns: i64, tolerance_percent: u32) -> bool {
+    let allowed_percent = i128::from(100_u32.saturating_sub(tolerance_percent));
+    i128::from(period_ns) * allowed_percent <= i128::from(shortest_ns) * 100
 }
 
 #[cfg(test)]
@@ -321,6 +333,43 @@ mod tests {
         // 100 frames each, at 100 Hz for one second and at 10 Hz for ten.
         let messages = [(0x100, 0, 10, 100), (0x101, 0, 100, 100)];
         assert!(plan_for(&messages, 20).is_empty());
+    }
+
+    #[test]
+    fn totals_include_remote_frames() {
+        // Two frames of 47 bits, 94 µs each at 500 kbit/s, in 940 µs.
+        let log = log::parse(b"(0.0) can0 123#R\n(0.00094) can0 123#R").unwrap();
+        let table = plan(&log, &sample().1, BitRates::default(), false, 20).unwrap();
+        assert!(table.rows.is_empty());
+        assert_eq!(
+            table.summary[0],
+            "can0: 20.0 % now, about 20.0 % after merging"
+        );
+    }
+
+    #[test]
+    fn rates_at_the_exact_limit_are_similar() {
+        let ms = 1_000_000;
+        for tolerance in 0..100 {
+            // A rate lower by exactly the limit, for periods without a remainder.
+            let shortest = i64::from(100 - tolerance) * ms;
+            assert!(similar_rate(shortest, 100 * ms, tolerance), "{tolerance} %");
+            assert!(
+                !similar_rate(shortest, 100 * ms + 1, tolerance),
+                "{tolerance} %"
+            );
+        }
+        assert!(similar_rate(10 * ms, 200 * ms, 95));
+        assert!(similar_rate(i64::MAX / 2, i64::MAX - 1, 50));
+    }
+
+    #[test]
+    fn no_tolerance_merges_only_equal_periods() {
+        let equal = [(0x100, 0, 10, 100), (0x101, 0, 10, 100)];
+        assert_eq!(plan_for(&equal, 0).len(), 1);
+        let different = [(0x100, 0, 10, 110), (0x101, 0, 11, 100)];
+        assert!(plan_for(&different, 0).is_empty());
+        assert_eq!(plan_for(&different, 10).len(), 1);
     }
 
     #[test]

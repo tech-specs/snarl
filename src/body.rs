@@ -102,7 +102,7 @@ pub fn settings(ui: &mut Ui, kind: &mut NodeKind, inputs: &[Option<&Value>]) -> 
             tolerance_percent,
         } => {
             *changed |= rate_settings(ui, rates);
-            *changed |= number(ui, "Rate difference up to", tolerance_percent, 1..=99, " %");
+            *changed |= number(ui, "Rate difference up to", tolerance_percent, 0..=99, " %");
             *changed |= ui.checkbox(fd, "Merge into CAN FD frames").changed();
         }
         NodeKind::Uppercase
@@ -421,7 +421,23 @@ fn table(ui: &mut Ui, table: &Table) {
 
 #[cfg(test)]
 mod tests {
-    use super::round_step;
+    use super::*;
+
+    #[test]
+    fn showing_the_planner_keeps_its_rate_tolerance() {
+        for tolerance_percent in [0, 1, 20, 99] {
+            let kind = NodeKind::PackingPlanner {
+                rates: BitRates::default(),
+                fd: false,
+                tolerance_percent,
+            };
+            let mut shown = kind.clone();
+            egui::__run_test_ui(|ui| {
+                assert!(!settings(ui, &mut shown, &[]).changed);
+            });
+            assert_eq!(shown, kind);
+        }
+    }
 
     #[test]
     fn grid_steps_are_round() {
