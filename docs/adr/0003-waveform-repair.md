@@ -1,28 +1,33 @@
-# ADR-0003: Waveform repair for damaged CAN frames
+# ADR-0003: Waveform repair for CAN, LIN and RS-485
 
 **Status:** Proposed, waiting for approval. Nothing here is built.
-**Date:** 2026-12-28
+**Date:** 2026-12-28, LIN and RS-485 added 2026-12-30
 
 ## Summary
 
-Load a recorded oscilloscope capture of CANH and CANL, read its frames, and use
+Load a recorded oscilloscope capture of a bus, read its frames, and use
 an equalizer to read the frames that a normal receiver would get wrong. The
 equalizer is trained on frames from the same capture that already pass their
 CRC. A repaired frame is only reported when it passes the CRC and three further
 checks.
 
-- **Recommended:** a small linear equalizer trained per CAN ID (option B).
+- **Recommended:** a small linear equalizer trained per sender, by ID (option B).
 - **Interfaces:** chosen from a dropdown, with common bit rates in a list and a
-  field for custom ones. The first version has classic CAN and CAN FD; other CAN
-  types follow without changing the nodes.
+  field for custom ones. CAN comes first, then LIN, then RS-485 with Modbus RTU.
+  All use the same nodes, planned for several buses from the start.
+- **Trust differs by bus.** Repairs on CAN and Modbus are backed by a CRC of 15
+  bits or more. LIN has only an 8-bit checksum, so its repairs are shown as
+  "possible", never as repaired.
 - **First version reads** CSV captures and needs no new dependencies.
 - **Files only:** no code that can send on a bus, as in
   [ADR-0002](0002-can-workbench.md).
-- **Main limit:** when a node on the bus notices the damage during the frame, it
-  normally overwrites the rest of the frame. That part was never sent and no
-  processing can bring it back.
+- **Main limit on CAN:** when a node on the bus notices the damage during the
+  frame, it normally overwrites the rest of the frame. That part was never sent
+  and no processing can bring it back.
 
 ## What can be recovered
+
+### CAN
 
 What happens on the bus after the damage decides whether repair is possible:
 
@@ -38,6 +43,13 @@ that was followed by an error flag is therefore usually a **duplicate** of a
 later good one, and no receiver acted on it. Its value is in diagnosis: which
 sender is affected, and what is wrong with its signal. It must not silently
 enter decoded signals or bus load.
+
+### LIN and RS-485
+
+Neither bus has an error flag, so a damaged frame stays in the capture at full
+length. LIN also does not resend a damaged frame by itself. A repair there can
+bring back data that is otherwise lost, not only a duplicate. A Modbus master
+usually asks again when an answer is damaged, so duplicates are likely.
 
 ## Decision
 
@@ -57,7 +69,7 @@ names and units. Three layouts have to work:
   `Trigger [s],Time [s],Ch0,Ch1`.
 - **One channel per file**, such as
   [Keysight Infiniium](https://helpfiles.keysight.com/csg/d9300a/Help/Infiniium-UG/Content/Topics/Files/waveform_xy_files.htm).
-  CANH and CANL are then two files with the same time axis.
+  Two wires are then two files with the same time axis.
 - **Sample number instead of time**, with start and step in the header, as some
   Rigol scopes write. This layout is from memory and needs a real file to check.
 
@@ -66,8 +78,9 @@ with a clear message if samples are missing, not finite or not evenly spaced, or
 if two files do not line up.
 
 **Sampling:** at least 10 samples per bit, 20 recommended, at the fastest rate on
-the bus: 5 to 10 MS/s for 500 kbit/s, 20 to 40 MS/s for CAN FD at 2 Mbit/s. A
-logic analyzer's digital channels are not enough, because repair needs voltages.
+the bus: 5 to 10 MS/s for 500 kbit/s, 20 to 40 MS/s for CAN FD at 2 Mbit/s, and
+0.2 to 0.4 MS/s for LIN. A logic analyzer's digital channels are not enough,
+because repair needs voltages.
 
 ### Interface and bit rate
 
@@ -82,7 +95,9 @@ the frame format and which bit rates are shown:
 | Fault-tolerant CAN (ISO 11898-3) | 50, 100, 125 kbit/s | Classic frames, other voltages: [about 5 V apart when recessive](https://elearning.vector.com/mod/page/view.php?id=341) | Next, small |
 | Single-wire CAN (SAE J2411) | [33.333, 83.333 kbit/s](https://www.ni.com/docs/en-US/bundle/ecan-labview-api-ref/page/single-wire-can.html) | Classic frames on one wire, 0 V and 4 V | Next, small |
 | CAN XL | [Up to 20 Mbit/s](https://en.wikipedia.org/wiki/CAN_bus) | A new frame format, longer payloads than `Frame` can hold, captures of 200 MS/s | Later, own design |
-| LIN, RS-485 and other buses | | See below | Not in this design |
+| LIN | 2.4, 9.6, 19.2 kbit/s; [20 at most](https://kvaser.com/about-can/can-standards/linbus/) | One wire at battery voltage, byte framing, its own checksum | After CAN |
+| RS-485, Modbus RTU | 9.6, 19.2, 38.4, 57.6, 115.2 kbit/s | Two wires driven both ways, byte framing, CRC-16, parity setting | After LIN |
+| RS-485, plain bytes | As Modbus | Bytes grouped by pauses. Has no check, so repair is off | With Modbus |
 
 - **Custom** is the last entry of each bit rate list and opens a number field.
   Rates are stored in bit/s, because 33.333 kbit/s does not fit the whole
@@ -103,24 +118,51 @@ the frame format and which bit rates are shown:
 pub enum Interface {
     ClassicCan { bit_rate: u32 },
     CanFd { arbitration: u32, data: u32 },
+    Lin { bit_rate: u32, checksum: LinChecksum },
+    ModbusRtu { bit_rate: u32, parity: Parity },
+    SerialBytes { bit_rate: u32, parity: Parity },
 }
 ```
 
 Each interface supplies its voltage levels and its frame reader. Clock recovery,
-training, equalizer and report are shared. A new CAN type is one more variant,
-and existing graphs keep working.
+training, equalizer and report are shared. A new bus is one more variant, and
+existing graphs keep working.
 
-**Buses other than CAN** can reuse the Waveform File and Waveform Slice nodes and
-the equalizer, but not the rest. They need their own frame reader and output
-type, since frames, DBC decoding and bus load are specific to CAN. They also
-need a strong check to prove a repair:
+### LIN
 
-- **LIN** has only an [8-bit
-  checksum](https://www.ni.com/en/shop/seamlessly-connect-to-third-party-devices-and-supervisory-system/introduction-to-the-local-interconnect-network-lin-bus.html).
-  A random result passes about once in 256 tries, so repairs could not be
-  trusted the way they can on CAN.
-- **RS-485** defines only the electrical side. The protocol on top, such as
-  Modbus, decides what a frame is and whether it has a check.
+A LIN frame is a [break of at least 13 dominant bits, the sync byte 0x55, a
+protected ID](https://developerhelp.microchip.com/xwiki/bin/view/applications/lin/data-link-layer/),
+up to 8 data bytes and a checksum.
+
+- **Voltage:** the threshold is half of the idle level measured in the capture,
+  because the levels follow the battery voltage.
+- **Clock:** taken from the sync byte and corrected at the start of each byte.
+- **Length:** a frame does not contain its data length. It is read from where the
+  bytes stop, and compared with intact frames of the same ID.
+- **Checksum:** "enhanced" covers the ID and is the default; "classic" covers only
+  the data. The user chooses. Trying both would double the chance of a false
+  match. IDs 60 and 61 always use classic.
+- **Sender:** the master sends the header and another node may send the answer.
+  Training uses only the answer.
+
+### RS-485 and Modbus RTU
+
+RS-485 defines only the electrical side, so the dropdown names the protocol too.
+A [Modbus RTU
+frame](https://industrialmonitordirect.com/blogs/knowledgebase/modbus-serial-line-macllc-specification-and-osi-layer-reference)
+is an address, a function code, data and a CRC-16, at most 256 bytes, with a
+pause of 3.5 characters around it.
+
+- **Voltage:** the difference of the two wires, with the threshold at 0 V. Makers
+  label A and B in opposite ways, so the node has an "invert" setting.
+- **Clock:** corrected at the start of each byte, because a frame can be over
+  2,000 bits long.
+- **Sender:** the address names the device, but requests and answers carry the
+  same one. An equalizer trained per address would mix the master and the
+  device, so requests and answers are told apart by their order. If that is
+  unclear, only the equalizer for the whole capture is used.
+- **Plain bytes** shows other protocols on RS-485. Parity and stop bits are
+  checked, but nothing is repaired, because a wrong repair could not be noticed.
 
 ### Data types
 
@@ -135,8 +177,10 @@ pub struct Waveform {
 
 /// `Pair` slices have the same length.
 enum Volts {
+    /// CANH and CANL, or the two RS-485 wires.
     Pair { high: Arc<[f32]>, low: Arc<[f32]> },
-    Differential(Arc<[f32]>),
+    /// One wire, such as LIN, or a difference measured by the probe.
+    Single(Arc<[f32]>),
 }
 ```
 
@@ -148,26 +192,40 @@ hides, such as a broken wire or a shifted ground.
 /// Everything read from one waveform, including what failed.
 pub struct Reception {
     pub attempts: Vec<Attempt>, // ordered by time
-    pub log: FrameLog,          // the frames that passed
+    pub traffic: Traffic,       // the frames that passed
+}
+
+pub enum Traffic {
+    Can(FrameLog),
+    Bytes(MessageLog),
+}
+
+/// LIN frames, Modbus frames or groups of plain bytes.
+pub struct MessageLog {
+    pub protocol: Protocol,
+    pub messages: Vec<Message>, // time, LIN ID or Modbus address, payload range
+    data: Arc<[u8]>,
 }
 
 pub struct Attempt {
     pub start_s: f64,
     pub outcome: Outcome,
-    pub acknowledged: bool,
-    pub error_flag: bool,
+    /// Only CAN reports this on the bus.
+    pub can: Option<CanStatus>, // acknowledged, error flag seen
 }
 
 pub enum Outcome {
-    Intact { frame: usize },   // index into `log.frames`
+    Intact { frame: usize },   // index into `traffic`
     Repaired { frame: usize },
+    Possible { bytes: Vec<u8> }, // LIN only; not part of `traffic`
     Failed(Failure),           // cut off, stuffing, format, CRC, conflict, ...
 }
 ```
 
 `FrameLog` needs a constructor from decoded frames; today only the text parsers
 can build one. It starts its clock at the first frame, so `Attempt` keeps the
-time in the capture.
+time in the capture. LIN and Modbus get their own `MessageLog` instead of being
+forced into CAN frames, whose IDs, lengths and bus load would be wrong for them.
 
 ### Nodes
 
@@ -176,25 +234,36 @@ Each node has one output, so reading, choosing and reporting are separate nodes:
 | Node | In | Out | Settings |
 |---|---|---|---|
 | Waveform File | none | Waveform | One or two files, columns, probe factor |
-| Repair Frames | Waveform | Reception | Interface, bit rates, sample points, repair on or off |
+| Repair Frames | Waveform | Reception | Interface, bit rates, sample points, invert, repair on or off |
 | Checked Frames | Reception | Frames | Intact only (default), or intact and repaired |
+| Checked Messages | Reception | Messages | Intact only (default), or intact and repaired |
+| Message Table | Messages | table on the node | none |
 | Repair Report | Reception | table on the node | none |
-| Waveform Slice | Waveform | Signal | CANH, CANL, difference or common mode; time range |
+| Waveform Slice | Waveform | Signal | Either wire, difference or common mode; time range |
 
 - **Checked Frames** feeds the existing filter, decode, bus load and planner
   nodes. Repaired frames enter an analysis only when the user chooses that here.
-- **Repair Report** lists per ID: frames seen, intact, repaired, cut off,
-  failed, and followed by an error flag. CSV export works as for other tables.
+- **Checked Messages** does the same for LIN and Modbus. Connected to a capture of
+  the wrong kind, either node says which one to use.
+- **Message Table** lists time, ID or address, and bytes. Turning bytes into named
+  values needs LIN description files (LDF) or a register map, and is not part of
+  this design.
+- **Repair Report** lists per ID or address: frames seen, intact, repaired,
+  possible, cut off, failed, and followed by an error flag. CSV export works as
+  for other tables.
 - **Waveform Slice** feeds the existing Plot node, which already keeps spikes
   visible when zoomed out.
 
-This adds the port types `Waveform` and `Reception` and moves the save format to
-version 3. Older files still open. The code goes in `src/can/waveform.rs`,
-`receive.rs` and `repair.rs`, without UI dependencies. The bit-stuffing and
-CRC-15 code in `src/can/bus.rs` moves to a shared module that the reader also
-uses.
+This adds the port types `Waveform`, `Reception` and `Messages` and moves the save
+format to version 3. Older files still open. The shared code goes in
+`src/wave/`, and the frame readers in `src/can/receive.rs`, `src/lin.rs` and
+`src/modbus.rs`, all without UI dependencies. The bit-stuffing and CRC-15 code in
+`src/can/bus.rs` moves to a shared module that the CAN reader also uses.
 
 ### How a frame is read and repaired
+
+These are the steps for CAN. LIN and Modbus differ in how a frame starts, in the
+clock and in the voltage levels, as described above.
 
 1. **Find frames.** A frame starts at the first dominant edge after at least 10
    recessive bits. That covers an idle bus and also frames that follow each other
@@ -242,6 +311,19 @@ CAN FD is safer, with 17 or 21 bits. A repaired frame must pass all of these:
 4. **Waveform match:** rebuild the expected voltages from the decoded bits and
    compare them with the capture, up to the end of the CRC. One bit that does not
    fit rejects the frame.
+
+For the other buses, points 3 and 4 stay the same and the rest changes:
+
+| Bus | Format check | Data check | Result shown as |
+|---|---|---|---|
+| CAN | As above | CRC-15, 17 or 21 | Repaired |
+| Modbus RTU | Start, stop and parity bits, pauses | CRC-16 | Repaired |
+| LIN | Break, sync, ID parity, start and stop bits, usual length for the ID | 8-bit checksum | Possible |
+| Plain bytes | Start, stop and parity bits | None | Not repaired |
+
+"Possible" LIN frames appear only in Repair Report. They never reach Checked
+Messages. If the equalizer makes fewer than half of the damaged frames of an ID
+readable, none of them are shown, because false matches then become more likely.
 
 Bits are never flipped to make the CRC fit. In a simulation, trying every one-
 and two-bit change on 60 damaged frames already produced one wrong frame with a
@@ -292,7 +374,16 @@ Other results from the same simulation:
   damaged bus: ringing stayed repairable, at 96 to 99 % for B and 98 to 99 % for
   A. Slow edges did not: no frame was read by any option. This used classic
   frames at the higher rate, not real CAN FD frames.
-- **Waveform match:** it caught 736 of 750 frames with two wrong bits. It is a
+- **LIN and Modbus,** with frames of 1 to 8 data bytes and damage relative to the
+  bit length. Share of 600 frames read by B: noise of 0.6 V, 100 % on both; heavy
+  noise of 1.2 V, 55 % and 57 %; slow edges and noise, 89 % and 75 %; reflections
+  and noise on RS-485, 100 %. None were wrong.
+- **LIN trust:** with 2 to 4 random wrong bits, the LIN checks accepted 550 of
+  60,000 frames, about 1 in 110. The Modbus checks accepted 4 of 60,000. In a
+  longer LIN run with heavy noise, 1 of 2,312 accepted frames was wrong, and 4 of
+  440 with even more noise. The waveform match caught none of these five. The rule
+  that half the frames must become readable would have hidden both runs.
+- **Waveform match on CAN:** it caught 736 of 750 frames with two wrong bits. It is a
   useful extra check, not proof.
 - **10 samples per bit** gave similar results, with option B at 87 % instead of
   94 % for slow edges and noise. The prototype did not work at 5, even on clean
@@ -315,7 +406,7 @@ Evaluation stays on the UI thread for now, with a limit of 10 million samples
 per capture and a message that asks for a shorter export above it. If larger
 captures are needed, evaluation should move to a background thread first. That
 affects every node and deserves its own decision. At 40 MS/s, for CAN FD, the
-limit is a quarter of a second.
+limit is a quarter of a second. For LIN at 0.4 MS/s it is 25 seconds.
 
 ## Dependencies
 
@@ -341,22 +432,27 @@ file format.
   and CRC code, or both could be wrong in the same way. It uses bit sequences
   exported once from another CAN implementation and stored as test data.
 - **Every interface** in the dropdown gets its own captures, including CAN FD with
-  and without rate switch, classic frames on an FD bus, and a custom bit rate.
+  and without rate switch, classic frames on an FD bus, both LIN checksums, Modbus
+  requests and answers, swapped RS-485 wires, and a custom bit rate.
 - **Required results in CI:** clean captures read 100 %; each damage type
   reaches a fixed minimum; frames cut off before their CRC are never repaired,
   and frames rejected for a CRC error are; frames that follow each other directly
   are all found;
-  **no wrong frame is ever accepted**, including on pure noise.
+  **no wrong frame is ever reported as intact or repaired**, including on pure
+  noise. For LIN, the rate of wrong "possible" frames is measured and has a limit.
 - **One-off checks, recorded in the pull request:** at least one million damaged
   frames to measure the rate of wrong repairs, damaged CSV files for panics, and
   speed at the size limit.
 - **A real capture** is needed before the README calls this more than
-  experimental, ideally with a log of the same traffic from a CAN adapter to
-  compare against.
+  experimental, ideally with a log of the same traffic from a bus adapter to
+  compare against. Each bus needs its own.
 
 ## What it cannot do
 
-- Bring back the part of a frame that an error flag overwrote.
+- Bring back the part of a CAN frame that an error flag overwrote.
+- Confirm a LIN repair. The checksum is too short.
+- Repair RS-485 protocols other than Modbus RTU.
+- Name the values in LIN or Modbus data.
 - Repair a capture without any readable frames, because there is nothing to
   train on. The very slow edge in the table is such a case.
 - Separate two senders that transmit at the same time, or restore clipped
@@ -379,18 +475,25 @@ Each step is a separate pull request and useful by itself:
    bit rates arrive here, with classic CAN.
 3. CAN FD in the dropdown, still without repair.
 4. Repair for both, with all checks.
-5. The three small interfaces: non-ISO FD, fault-tolerant and single-wire CAN.
+5. LIN, with "possible" repairs.
+6. RS-485 with Modbus RTU and plain bytes.
+7. The three small interfaces: non-ISO FD, fault-tolerant and single-wire CAN.
+
+The types for several buses are in place from step 2, so steps 5 and 6 add
+readers and nodes without changing saved graphs. Their order can be swapped.
 
 Step 2 or 3 on a real capture also shows how many damaged frames are cut off. If
-nearly all are, step 4 is not worth building.
+nearly all are, step 4 is not worth building for CAN. The equalizer would then
+arrive with step 5, where damaged frames are not cut off.
 
 ## Open questions
 
 1. **Is a real capture available, and from which scope?** It decides which CSV
    layout to test first. Without one, all results stay synthetic.
-2. **Does "any kind of interface" include buses other than CAN?** This design
-   covers the CAN family. LIN or RS-485 would each need a design of their own.
-3. **Is diagnosis enough of a reason to build step 4?** Repaired frames are
+2. **Which protocol runs on the RS-485 bus?** This design assumes Modbus RTU. For
+   another one, its frame format and check are needed; without a check, only
+   plain bytes are possible.
+3. **Is diagnosis enough of a reason to build step 4?** Repaired CAN frames are
    often duplicates of a retransmission. If the aim was to get lost data back,
    the gain is limited to frames that only the probe received badly.
 4. **How long are the captures?** Above 10 million samples, background
