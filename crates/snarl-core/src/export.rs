@@ -145,7 +145,7 @@ fn asc(log: &FrameLog) -> String {
         let bytes: String = payload.iter().map(|b| format!(" {b:02X}")).collect();
         if frame.fd {
             out.push_str(&format!(
-                "{time:10.6} CANFD {channel} {id} {dir} {} {} d {:>2} {}{bytes}\n",
+                "{time:10.6} CANFD {channel} {id} {dir} {} {} d {:X} {}{bytes}\n",
                 u8::from(frame.brs),
                 u8::from(frame.esi),
                 frame.dlc,
@@ -221,5 +221,13 @@ mod tests {
         assert!(again.frames[0].fd);
         assert!(again.frames[0].brs);
         assert_eq!(again.payload(&again.frames[0]).len(), 8);
+    }
+
+    #[test]
+    fn asc_fd_dlc_is_hex() {
+        let log = log::parse(b"(0.0) can0 123##1AABBCCDDEEFF00112233445566778899\n").unwrap();
+        let text = asc(&log);
+        assert!(text.contains("base hex"), "{text}");
+        assert!(text.contains(" d A "), "{text}");
     }
 }

@@ -60,6 +60,7 @@ struct BlfFrame {
     extended: bool,
     data: Vec<u8>,
     remote: bool,
+    dlc: u8,
     fd: bool,
     brs: bool,
     esi: bool,
@@ -73,7 +74,10 @@ impl BlfFrame {
             format!("{:03X}", self.id)
         };
         if self.remote {
-            return format!("({:.6}) {} {id}#R\n", self.time_s, self.channel);
+            return format!(
+                "({:.6}) {} {id}#R{:X}\n",
+                self.time_s, self.channel, self.dlc
+            );
         }
         let payload = hex::encode_upper(&self.data);
         if self.fd {
@@ -139,7 +143,7 @@ fn walk(
             }
             _ => {}
         }
-        offset += object_size.next_multiple_of(4).max(16);
+        offset += object_size.max(16);
     }
     Ok(())
 }
@@ -220,6 +224,7 @@ fn classic_message(time_s: f64, body: &[u8]) -> Option<BlfFrame> {
         extended: id_raw & CAN_ID_EXT != 0,
         data,
         remote,
+        dlc: dlc as u8,
         fd: false,
         brs: false,
         esi: false,
@@ -233,6 +238,7 @@ fn fd_message(time_s: f64, body: &[u8]) -> Option<BlfFrame> {
     }
     let channel = u16::from_le_bytes(body[0..2].try_into().ok()?);
     let flags = body[2];
+    let dlc = body[3];
     let id_raw = u32::from_le_bytes(body[4..8].try_into().ok()?);
     let fd_flags = body[13];
     let valid = body[14] as usize;
@@ -247,6 +253,7 @@ fn fd_message(time_s: f64, body: &[u8]) -> Option<BlfFrame> {
         extended: id_raw & CAN_ID_EXT != 0,
         data,
         remote: flags & REMOTE_FLAG != 0,
+        dlc,
         fd,
         brs: fd && fd_flags & FD_BRS != 0,
         esi: fd && fd_flags & FD_ESI != 0,
@@ -258,6 +265,7 @@ fn fd_message_64(time_s: f64, body: &[u8]) -> Option<BlfFrame> {
         return None;
     }
     let channel = body[0];
+    let dlc = body[1];
     let valid = body[2] as usize;
     let id_raw = u32::from_le_bytes(body[4..8].try_into().ok()?);
     let fd_flags = u32::from_le_bytes(body[12..16].try_into().ok()?);
@@ -271,6 +279,7 @@ fn fd_message_64(time_s: f64, body: &[u8]) -> Option<BlfFrame> {
         extended: id_raw & CAN_ID_EXT != 0,
         data,
         remote: fd_flags & FD64_REMOTE != 0,
+        dlc,
         fd,
         brs: fd && fd_flags & FD64_BRS != 0,
         esi: fd && fd_flags & FD64_ESI != 0,
@@ -415,6 +424,17 @@ mod tests {
         let log = read("r.blf", &file_with(&wrap_container(&inner, false))).unwrap();
         assert_eq!(log.frames[0].kind, crate::can::log::FrameKind::Remote);
         assert!(log.payload(&log.frames[0]).is_empty());
+        assert_eq!(log.frames[0].dlc, 2);
+    }
+
+    #[test]
+    fn unpadded_objects_do_not_skip_the_next_frame() {
+        let mut first = lobj_base(16, 17, 999);
+        first.push(0);
+        first.extend_from_slice(&classic_object(1_000_000, false, &[0x11, 0x22]));
+        let log = read("pad.blf", &file_with(&first)).unwrap();
+        assert_eq!(log.frames.len(), 1);
+        assert_eq!(log.payload(&log.frames[0]), [0x11, 0x22]);
     }
 
     #[test]

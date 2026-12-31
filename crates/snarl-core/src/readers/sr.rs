@@ -100,7 +100,7 @@ fn parse_session(meta: &str, files: &BTreeMap<String, Vec<u8>>) -> Result<Wavefo
             analog_index = rest.parse().unwrap_or(analog_index + 1);
             analog.push((value.to_owned(), format!("analog-1-{analog_index}")));
         } else if let Some(rest) = key.strip_prefix("probe") {
-            let bit = rest.parse::<usize>().unwrap_or(1).saturating_sub(1);
+            let bit = rest.parse::<usize>().unwrap_or(1).saturating_sub(1).min(63);
             logic_probes.push((bit, value.to_owned()));
         }
     }
@@ -203,7 +203,7 @@ fn logic_to_volts(data: &[u8], unitsize: usize, bit: usize) -> Result<Vec<f32>, 
         for (i, b) in sample.iter().take(8).enumerate() {
             word |= u64::from(*b) << (8 * i);
         }
-        let high = (word >> bit) & 1;
+        let high = if bit < 64 { (word >> bit) & 1 } else { 0 };
         volts.push(if high == 1 { 3.3 } else { 0.0 });
     }
     if volts.len() < 2 {
