@@ -1,14 +1,21 @@
-[package]
-name = "snarl"
-version = "0.1.0"
+[workspace]
+resolver = "2"
+members = ["crates/snarl-core", "crates/snarl-gui", "crates/snarl-cli"]
+default-members = ["crates/snarl-cli"]
+
+[workspace.package]
+version = "0.2.0-beta"
 edition = "2021"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
-description = "Modular drag-and-drop node graph editor for data transforms, encodings, hashes, and composable pipelines."
 repository = "https://github.com/tech-specs/snarl"
-readme = "README.md"
+authors = ["tech-specs"]
+publish = false
 
-[dependencies]
+# Transitive: parlance 0.1.2 needs rustc 1.96. The lockfile pins parlance 0.1.1
+# so MSRV 1.95 keeps building.
+
+[workspace.dependencies]
 eframe = "0.38"
 egui = "0.38"
 egui-snarl = "0.14"
@@ -20,3 +27,8 @@ ron = "0.12"
 sha2 = "0.10"
 hex = "0.4"
 base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+snarl-core = { path = "crates/snarl-core", version = "0.2.0-beta" }
+snarl-gui = { path = "crates/snarl-gui", version = "0.2.0-beta" }

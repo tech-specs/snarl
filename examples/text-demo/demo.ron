@@ -1,0 +1,14 @@
+(
+    version: 1,
+    nodes: [
+        (key: (0), kind: TextInput(value: "Hello, Snarl!"), pos: (0.0, 120.0), open: true),
+        (key: (1), kind: Uppercase, pos: (340.0, 60.0), open: true),
+        (key: (2), kind: Sha256, pos: (560.0, 160.0), open: true),
+        (key: (3), kind: Preview, pos: (340.0, 280.0), open: true),
+    ],
+    wires: [
+        (from: (0), output: 0, to: (1), input: 0),
+        (from: (1), output: 0, to: (2), input: 0),
+        (from: (0), output: 0, to: (3), input: 0),
+    ],
+)

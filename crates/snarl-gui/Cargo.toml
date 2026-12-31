@@ -1,0 +1,21 @@
+[package]
+name = "snarl-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "egui application shell for Snarl."
+
+[lib]
+name = "snarl_gui"
+
+[dependencies]
+snarl-core.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-snarl.workspace = true
+egui_plot.workspace = true
+rfd.workspace = true

@@ -1,94 +1,88 @@
 # Snarl
 
-Modular drag-and-drop node graph editor for data transforms, encodings, hashes, and composable pipelines.
+A typed node-graph editor for logs, oscilloscope captures and transforms.
+Snarl is free software: MIT OR Apache-2.0.
 
-**Snarl is free and open-source software.** It is released under the MIT OR Apache-2.0 license so anyone can use, modify, and share it.
+**Files only.** Snarl never transmits on a bus and does not phone home.
 
 ## Status
 
-Early, but usable:
+Public beta **0.2.0-beta**. Builds are unsigned. Sample captures are synthetic.
 
-- Node model with typed ports and checked connections
-- Built-in nodes: Text Input, Uppercase/Lowercase, Base64 Encode/Decode, UTF-8 Decode, SHA-256, Preview
-- Incremental evaluation with results and errors shown on each node
-- Undo/redo for every graph change
-- Save and load as versioned RON files
-- CAN bus nodes for analyzing recorded logs (below)
+- Typed ports, incremental evaluation, undo/redo, versioned RON graphs (1 to 5)
+- Text nodes, CAN workbench (candump, Vector ASC, BLF, DBC, J1939 PGN)
+- Waveforms (CSV, sigrok `.sr`), classic CAN reading with a damage report
+- UART 8N1 with auto-baud
+- GUI and CLI from one `snarl` binary
 
-All graph changes go through one document layer; see [ADR-0001](docs/adr/0001-graph-document.md).
+All graph changes go through one document layer: [ADR-0001](docs/adr/0001-graph-document.md).
 
-## CAN bus workbench
+## Install in five minutes
 
-Analyze recorded CAN traffic by wiring nodes together:
+Archives from a tagged release include the binary, examples, licenses and `SHA256SUMS`.
+This repository does not publish a tag by itself.
 
-| Node | What it does |
-|------|--------------|
-| CAN Log | Reads `candump -l` and Vector ASC logs, including CAN FD. Damaged lines are counted, not fatal. |
-| DBC File | Reads message and signal definitions. |
-| Filter Frames | Keeps chosen IDs, ID ranges or one channel. |
-| Decode Signal | Turns frames into one signal's values in real units. If a message is on several channels, choose one with Filter Frames first. |
-| Smooth Signal | Median, moving average or low-pass. |
-| Plot | Shows up to four signals over time, with one chart per unit. |
-| Bus Load | Average and peak load, and the share of each ID, counting real stuff bits. |
-| Packing Planner | Finds small messages that could share a frame, and estimates the load saved. |
+**Windows (unsigned):** extract the zip, check the SHA-256, run `snarl.exe`.
+If SmartScreen appears, choose **More info**, then **Run anyway**.
 
-To try it, start Snarl from the repository folder, enter
-`examples/can-demo/demo.ron` under File and click Load. The demo data is
-synthetic.
+**macOS (unsigned):** extract the archive, right-click `snarl`, choose **Open**,
+confirm. Gatekeeper otherwise blocks an unsigned app.
 
-Snarl only reads files. It cannot send anything on a CAN bus. Limits and design
-are in [ADR-0002](docs/adr/0002-can-workbench.md).
+**Linux:** `chmod +x snarl` (or `chmod +x Snarl-x86_64.AppImage` if you received
+an AppImage), then `./snarl`. File dialogs need an XDG desktop portal or `zenity`.
 
-On Linux, the file dialogs need an XDG desktop portal or `zenity`. Without
-either, type the path into the node.
+Details: [docs/install.md](docs/install.md). Quick start: [docs/quickstart.md](docs/quickstart.md).
 
-## Waveforms
+## Build from source
 
-Look at the voltages behind the frames, from an oscilloscope capture saved as
-CSV:
-
-| Node | What it does |
-|------|--------------|
-| Waveform File | Reads one or two voltages with their time column. Finds columns and units by itself; both can be corrected. Up to 10 million samples. |
-| Waveform Slice | Turns one wire, the difference or the common mode into a signal for Plot, optionally for a limited time range. |
-
-To try it, load `examples/waveform-demo/demo.ron`. It shows three CAN frames: a
-clean one, one with ringing and one with slow edges and noise. The capture is
-synthetic, and files from real oscilloscopes have not been tried yet.
-
-Reading and repairing frames from waveforms comes next; see
-[ADR-0003](docs/adr/0003-waveform-repair.md).
-
-## Build & Run
+Rust 1.95+ (see `rust-toolchain.toml`).
 
 ```bash
-cargo run
+cargo run --locked
 ```
 
-Requires Rust 1.95+ (the minimum for egui 0.38).
+No arguments open the GUI. CLI:
 
-## Design Goals
+```bash
+snarl --version
+snarl inspect examples/can-demo/demo.log
+snarl validate examples/can-demo/demo.ron
+snarl run examples/can-demo/demo.ron --out /tmp/snarl-out --format csv
+snarl decode examples/uart-demo/uart.csv --protocol uart
+snarl licenses
+```
 
-- ComfyUI-style typed dataflow graph
-- Incremental evaluation (only dirty nodes recompute)
-- Persistent graphs (RON; Postcard possible later)
-- Undo/redo for every mutation
-- Cross-platform (native + future WASM)
-- Extensible nodes (WASI Component Model for sandboxed plugins later)
+Exit codes: 0 ok, 1 usage, 2 invalid input, 3 evaluation error, 4 size limit.
 
-## Attribution & Thanks
+## Examples
 
-Snarl stands on the work of others. We are grateful for the people and projects that made this possible:
+Open **Examples** on the start screen, or load a `demo.ron` from `examples/`.
+Paths inside those graphs are relative to the graph folder.
 
-- **[egui](https://github.com/emilk/egui)** and **[eframe](https://github.com/emilk/egui)** by **Emil Ernerfeldt** — the immediate-mode GUI foundation this application is built on. egui’s clarity, performance, and cross-platform nature are the reason a tool like Snarl can exist in pure Rust.
-- **[egui-snarl](https://github.com/zakarumych/egui-snarl)** by **Zakarum (zakarumych)** — the node-graph library that gives Snarl its canvas, wires, and viewer model. The name of this project is a direct nod to the library that powers it.
-- **[ComfyUI](https://github.com/comfyanonymous/ComfyUI)** — the node-based workflow that inspired the interaction model and the idea that complex pipelines should be composable, visual, and shareable.
-- The broader Rust ecosystem: **can-dbc**, **egui_plot**, **rfd**, **serde**, **ron**, **sha2**, **base64**, **hex**, and the many other crates that make reliable data transforms straightforward.
+| Folder | What it shows |
+|--------|----------------|
+| text-demo | Encode, hash, preview |
+| can-demo | CAN log, DBC, plot, bus load, J1939 PGN |
+| waveform-demo | Scope CSV and classic CAN reading |
+| blf-demo | Vector BLF |
+| sigrok-demo | sigrok `.sr` analog |
+| damaged-demo | Repair report (nothing is rewritten) |
+| uart-demo | UART 8N1 auto-baud |
+| vendor-csv | Rigol, Siglent, Keysight, Saleae shaped CSVs |
 
-If you build on Snarl, please keep the same spirit of attribution. See [`ATTRIBUTION.md`](ATTRIBUTION.md) for the full notice.
+## Docs
+
+- [User guide](docs/user-guide.md)
+- [File formats](docs/formats.md)
+- [CLI](docs/cli.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Changelog](CHANGELOG.md)
+- [Attribution](ATTRIBUTION.md)
 
 ## License
 
-Snarl is dual-licensed under the **MIT License** and the **Apache License 2.0**. You may choose either license. See `LICENSE-MIT` and `LICENSE-APACHE` for the full texts.
+MIT OR Apache-2.0. See `LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`.
+In-house sample data is CC0-1.0.
 
-This project is open to contributions. Issues and pull requests are welcome.
+Decision D-370: the dual license stays; beta builds ship unsigned with the
+install steps above.

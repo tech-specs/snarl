@@ -1,0 +1,19 @@
+[package]
+name = "snarl-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "Snarl desktop app and headless CLI."
+
+[[bin]]
+name = "snarl"
+path = "src/main.rs"
+
+[dependencies]
+snarl-core.workspace = true
+snarl-gui.workspace = true
+clap.workspace = true
