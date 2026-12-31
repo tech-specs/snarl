@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+use super::bits::{Crc15, STUFF_AFTER};
 use super::dbc::Database;
 use super::log::{CanId, Frame, FrameKind, FrameLog};
 use crate::table::Table;
@@ -55,7 +56,7 @@ struct Stuffer {
     count: u32,
     last: bool,
     run: u32,
-    crc: u16,
+    crc: Crc15,
 }
 
 impl Stuffer {
@@ -64,7 +65,7 @@ impl Stuffer {
             count: 0,
             last: true, // the idle bus is recessive
             run: 0,
-            crc: 0,
+            crc: Crc15::default(),
         }
     }
 
@@ -79,17 +80,13 @@ impl Stuffer {
                 self.run = 1;
             }
             self.last = bit;
-            let feedback = bit != (self.crc & 0x4000 != 0);
-            self.crc = self.crc << 1 & 0x7FFF;
-            if feedback {
-                self.crc ^= 0x4599;
-            }
+            self.crc.push(bit);
         }
     }
 
     /// Adds a pending stuff bit. It also starts the next run.
     fn stuff(&mut self) {
-        if self.run == 5 {
+        if self.run == STUFF_AFTER {
             self.count += 1;
             self.last = !self.last;
             self.run = 1;
@@ -121,7 +118,7 @@ fn frame_bits(frame: &Frame, payload: &[u8]) -> Bits {
         for byte in payload {
             bits.push(u32::from(*byte), 8);
         }
-        bits.push(u32::from(bits.crc), 15);
+        bits.push(u32::from(bits.crc.value()), 15);
         bits.stuff();
         return Bits {
             nominal: bits.count + TRAILER_BITS,
@@ -312,15 +309,6 @@ mod tests {
     fn bits(line: &str) -> Bits {
         let log = log::parse(format!("(1.0) can0 {line}").as_bytes()).unwrap();
         frame_bits(&log.frames[0], log.payload(&log.frames[0]))
-    }
-
-    #[test]
-    fn checksum_matches_the_published_check_value() {
-        let mut stuffer = Stuffer::new();
-        for byte in b"123456789" {
-            stuffer.push(u32::from(*byte), 8);
-        }
-        assert_eq!(stuffer.crc, 0x059E); // CRC-15/CAN
     }
 
     #[test]

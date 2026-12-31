@@ -1,6 +1,6 @@
 # ADR-0003: Waveform repair for CAN, LIN and RS-485
 
-**Status:** Accepted. Step 1 of the [build order](#build-order) is built.
+**Status:** Accepted. Steps 1 and 2 of the [build order](#build-order) are built.
 **Date:** 2026-12-28, LIN and RS-485 added 2026-12-30
 
 ## Summary
@@ -228,10 +228,12 @@ pub enum Outcome {
 }
 ```
 
-`FrameLog` needs a constructor from decoded frames; today only the text parsers
-can build one. It starts its clock at the first frame, so `Attempt` keeps the
-time in the capture. LIN and Modbus get their own `MessageLog` instead of being
-forced into CAN frames, whose IDs, lengths and bus load would be wrong for them.
+`FrameLog` has a constructor for frames read from a waveform. They keep the time
+of the capture, so decoded signals line up with Waveform Slice in a plot, and bus
+load refers to the whole capture. Until step 5, `Reception` holds a `FrameLog`
+directly instead of `Traffic`. LIN and Modbus get their own `MessageLog` instead
+of being forced into CAN frames, whose IDs, lengths and bus load would be wrong
+for them.
 
 ### Nodes
 
@@ -261,8 +263,8 @@ Each node has one output, so reading, choosing and reporting are separate nodes:
   visible when zoomed out.
 
 This adds the port types `Waveform`, `Reception` and `Messages` and moves the save
-format to version 3. Older files still open. The shared code goes in
-`src/wave/`, and the frame readers in `src/can/receive.rs`, `src/lin.rs` and
+format to version 3, and to version 4 with the nodes of step 2. Older files still
+open. The shared code goes in `src/wave/`, and the frame readers in `src/can/receive.rs`, `src/lin.rs` and
 `src/modbus.rs`, all without UI dependencies. The bit-stuffing and CRC-15 code in
 `src/can/bus.rs` moves to a shared module that the CAN reader also uses.
 
@@ -273,7 +275,10 @@ clock and in the voltage levels, as described above.
 
 1. **Find frames.** A frame starts at the first dominant edge after at least 10
    recessive bits. That covers an idle bus and also frames that follow each other
-   directly, where the third bit of the pause may already be the next start.
+   directly, where the third bit of the pause may already be the next start. A
+   late end of the bit before can shorten the gap, so the reader asks for 9. What
+   comes before the first gap in a capture counts only if it passes every check,
+   because it may be the rest of a frame.
 2. **Recover the bit clock** for each frame by fitting a line through its
    recessive-to-dominant edges, one line per bit rate for CAN FD. These are
    actively driven and
@@ -407,6 +412,7 @@ replace the equalizer in step 6 without changing nodes or files.
 One second at 10 MS/s with two channels is about 290 MB of CSV and 80 MB in
 memory. Reading and checking such a file, already in memory, takes 1.9 s. Applying 31
 weights to every bit in it took 13 ms, so reading the file is the main cost.
+Reading the 5,403 frames in 10 million samples took 68 ms.
 
 Evaluation stays on the UI thread for now, with a limit of 10 million samples
 per capture and a message that asks for a shorter export above it. If larger
@@ -478,15 +484,15 @@ Each step is a separate pull request and useful by itself:
 1. Waveform File and Waveform Slice: load a capture and look at it. **Built.**
 2. Repair Frames with repair off, Checked Frames and Repair Report: decode a
    capture and see what is damaged and why. The interface dropdown and custom
-   bit rates arrive here, with classic CAN.
+   bit rates arrive here, with classic CAN. **Built.**
 3. CAN FD in the dropdown, still without repair.
 4. Repair for both, with all checks.
 5. LIN, with "possible" repairs.
 6. RS-485 with Modbus RTU and plain bytes.
 7. The three small interfaces: non-ISO FD, fault-tolerant and single-wire CAN.
 
-The types for several buses are in place from step 2, so steps 5 and 6 add
-readers and nodes without changing saved graphs. Their order can be swapped.
+The interface is a choice in the saved settings from step 2, so steps 5 and 6
+add readers and nodes without changing saved graphs. Their order can be swapped.
 
 Step 2 or 3 on a real capture also shows how many damaged frames are cut off. If
 nearly all are, step 4 is not worth building for CAN. The equalizer would then
@@ -504,6 +510,10 @@ check when a scope or a bus is at hand:
   sample are refused.
 - Probe factors and wires that are swapped or inverted.
 - Loading a real capture of several million samples.
+- Reading frames from any real bus: the 0.7 V threshold, the clock, and whether
+  damage is named correctly. An edge so slow that the bus never gets back to
+  recessive looks like an error flag, for example.
+- Real CAN FD frames, which step 2 only recognizes and counts.
 
 ## Open questions
 

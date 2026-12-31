@@ -66,7 +66,8 @@ pub enum FrameKind {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
-    /// Time since the first frame of the log.
+    /// Time since the first frame of the log. Frames read from a waveform keep
+    /// the time of the capture instead, which can start below 0.
     pub time_ns: i64,
     pub id: CanId,
     /// Index into [`FrameLog::channels`].
@@ -84,6 +85,16 @@ pub struct Frame {
     offset: u32,
 }
 
+/// Content of a classic frame, for [`FrameLog::from_waveform`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadFrame {
+    pub time_ns: i64,
+    pub id: CanId,
+    pub remote: bool,
+    pub dlc: u8,
+    pub data: Vec<u8>,
+}
+
 /// Lines that looked like frames but could not be read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Skipped {
@@ -97,8 +108,8 @@ pub struct FrameLog {
     pub channels: Vec<String>,
     /// Ordered by time.
     pub frames: Vec<Frame>,
-    /// Time from the first to the last frame of the whole log. Filtering keeps
-    /// it, so rates and bus load stay correct for a subset.
+    /// Time from the first to the last frame of the whole log, or the length of
+    /// the waveform that the frames were read from. Filtering keeps it, so rates and bus load stay correct for a subset.
     pub span_ns: i64,
     pub skipped: Skipped,
     ids: BTreeSet<CanId>,
@@ -106,6 +117,29 @@ pub struct FrameLog {
 }
 
 impl FrameLog {
+    /// Classic frames read from a waveform that lasts `span_ns`, ordered by
+    /// time. There may be none.
+    pub fn from_waveform(frames: Vec<ReadFrame>, span_ns: i64) -> Result<FrameLog, String> {
+        let mut log = Builder::default();
+        for frame in frames {
+            log.push(RawFrame {
+                time_ns: frame.time_ns,
+                channel: "waveform".to_owned(),
+                id: frame.id,
+                kind: match frame.remote {
+                    true => FrameKind::Remote,
+                    false => FrameKind::Data,
+                },
+                fd: false,
+                brs: false,
+                esi: false,
+                dlc: Some(frame.dlc),
+                data: frame.data,
+            })?;
+        }
+        Ok(log.into_log(span_ns))
+    }
+
     pub fn payload(&self, frame: &Frame) -> &[u8] {
         let start = frame.offset as usize;
         &self.data[start..start + usize::from(frame.len)]
@@ -230,6 +264,10 @@ impl Builder {
                 return Ok(());
             }
         };
+        self.push(raw)
+    }
+
+    fn push(&mut self, raw: RawFrame) -> Result<(), String> {
         let channel = match self.channels.iter().position(|c| *c == raw.channel) {
             Some(index) => index,
             None => {
@@ -273,14 +311,18 @@ impl Builder {
         for frame in &mut self.frames {
             frame.time_ns -= start;
         }
-        Ok(FrameLog {
+        Ok(self.into_log(span_ns))
+    }
+
+    fn into_log(self, span_ns: i64) -> FrameLog {
+        FrameLog {
             span_ns,
             ids: ids_of(&self.frames),
             channels: self.channels,
             frames: self.frames,
             data: self.data.into(),
             skipped: self.skipped,
-        })
+        }
     }
 }
 

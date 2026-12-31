@@ -155,6 +155,7 @@ fn color_for_type(ty: PortType) -> Color32 {
         PortType::Dbc => Color32::from_rgb(240, 210, 90),
         PortType::Signal => Color32::from_rgb(240, 120, 150),
         PortType::Waveform => Color32::from_rgb(90, 210, 220),
+        PortType::Reception => Color32::from_rgb(170, 200, 60),
         PortType::Any => Color32::GRAY,
     }
 }

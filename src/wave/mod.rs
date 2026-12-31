@@ -4,6 +4,10 @@
 // See docs/adr/0003-waveform-repair.md.
 
 pub mod csv;
+pub mod levels;
+pub mod reception;
+#[cfg(test)]
+pub mod synthetic;
 
 use std::sync::Arc;
 
@@ -127,8 +131,16 @@ impl Waveform {
         }
     }
 
-    fn time(&self, index: usize) -> f64 {
+    pub fn time(&self, index: usize) -> f64 {
         self.start_s + index as f64 * self.step_s
+    }
+
+    /// First wire minus second at one sample. With a single voltage, that one.
+    pub fn difference(&self, index: usize) -> f32 {
+        match &self.wires {
+            Wires::Pair(a, b) => a.volts[index] - b.volts[index],
+            Wires::Single(channel) => channel.volts[index],
+        }
     }
 
     /// Time of the last sample.
@@ -214,7 +226,7 @@ impl Waveform {
 }
 
 /// A positive number with an SI prefix, such as `20 MS/s`.
-fn scaled(value: f64, unit: &str) -> String {
+pub fn scaled(value: f64, unit: &str) -> String {
     let steps = [
         (1e9, "G"),
         (1e6, "M"),

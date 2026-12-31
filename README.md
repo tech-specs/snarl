@@ -51,12 +51,20 @@ CSV:
 |------|--------------|
 | Waveform File | Reads one or two voltages with their time column. Finds columns and units by itself; both can be corrected. Up to 10 million samples. |
 | Waveform Slice | Turns one wire, the difference or the common mode into a signal for Plot, optionally for a limited time range. |
+| Repair Frames | Reads frames from a waveform as a receiver on the bus would. Choose the interface and a common or custom bit rate. It does not repair yet: damaged frames are only reported. |
+| Checked Frames | Passes on the frames that are intact, to the CAN nodes above. |
+| Repair Report | Counts per ID how many frames were intact, cut off by an error flag, or wrong in stuffing, format or CRC, and when the first damage occurred. |
+
+Classic CAN is the only interface so far. Captures need at least 10 samples per
+bit, such as 5 MS/s for 500 kbit/s.
 
 To try it, load `examples/waveform-demo/demo.ron`. It shows three CAN frames: a
-clean one, one with ringing and one with slow edges and noise. The capture is
-synthetic, and files from real oscilloscopes have not been tried yet.
+clean one, one with ringing and one with slow edges and noise. Only the clean one
+can be read without repair. The capture is synthetic. **Nothing here has been
+tried with a real oscilloscope file or a real bus yet**, so check results before
+relying on them.
 
-Reading and repairing frames from waveforms comes next; see
+CAN FD, repair, LIN and RS-485 come next; see
 [ADR-0003](docs/adr/0003-waveform-repair.md).
 
 ## Build & Run

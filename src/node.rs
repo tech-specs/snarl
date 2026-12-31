@@ -17,6 +17,7 @@ use crate::can::packing;
 use crate::signal::{Series, Smoothing};
 use crate::table::{series_csv, Table};
 use crate::wave::csv::Capture;
+use crate::wave::reception::{Reading, Reception};
 use crate::wave::{Trace, Waveform};
 
 /// Stable node identity, owned by the application.
@@ -45,6 +46,7 @@ pub enum Value {
     Dbc(Arc<Database>),
     Signal(Arc<Series>),
     Waveform(Arc<Waveform>),
+    Reception(Arc<Reception>),
     // Shown on the node; no port carries these.
     Table(Arc<Table>),
     /// One entry per input, so a signal keeps its color when others come and go.
@@ -93,6 +95,7 @@ impl Value {
             Value::Dbc(database) => (database.summary(), false),
             Value::Signal(series) => (series.summary(), false),
             Value::Waveform(waveform) => (waveform.summary(), false),
+            Value::Reception(reception) => (reception.summary(), false),
             Value::Table(table) => (table.summary.join("\n"), false),
             Value::Plot(signals) => (
                 format!("{} signals", signals.iter().flatten().count()),
@@ -120,6 +123,7 @@ pub enum PortType {
     Dbc,
     Signal,
     Waveform,
+    Reception,
     /// Input-only: accepts every type.
     Any,
 }
@@ -134,6 +138,7 @@ impl PortType {
             PortType::Dbc => "DBC",
             PortType::Signal => "Signal",
             PortType::Waveform => "Waveform",
+            PortType::Reception => "Reception",
             PortType::Any => "Any",
         }
     }
@@ -202,6 +207,11 @@ pub enum NodeKind {
         /// From and to in milliseconds of capture time; `None` takes all.
         range_ms: Option<(f64, f64)>,
     },
+    RepairFrames {
+        reading: Reading,
+    },
+    CheckedFrames,
+    RepairReport,
 }
 
 impl NodeKind {
@@ -256,6 +266,11 @@ impl NodeKind {
                 trace: Trace::default(),
                 range_ms: None,
             },
+            NodeKind::RepairFrames {
+                reading: Reading::default(),
+            },
+            NodeKind::CheckedFrames,
+            NodeKind::RepairReport,
         ];
         [
             ("Text and encoding", text),
@@ -284,6 +299,9 @@ impl NodeKind {
             NodeKind::PackingPlanner { .. } => "Packing Planner",
             NodeKind::WaveformFile { .. } => "Waveform File",
             NodeKind::WaveformSlice { .. } => "Waveform Slice",
+            NodeKind::RepairFrames { .. } => "Repair Frames",
+            NodeKind::CheckedFrames => "Checked Frames",
+            NodeKind::RepairReport => "Repair Report",
         }
     }
 
@@ -302,7 +320,8 @@ impl NodeKind {
             | NodeKind::PackingPlanner { .. } => &[PortType::Frames, PortType::Dbc],
             NodeKind::SmoothSignal { .. } => &[PortType::Signal],
             NodeKind::Plot => &[PortType::Signal; 4],
-            NodeKind::WaveformSlice { .. } => &[PortType::Waveform],
+            NodeKind::WaveformSlice { .. } | NodeKind::RepairFrames { .. } => &[PortType::Waveform],
+            NodeKind::CheckedFrames | NodeKind::RepairReport => &[PortType::Reception],
         }
     }
 
@@ -345,16 +364,20 @@ impl NodeKind {
             | NodeKind::Utf8Decode => &[PortType::Text],
             NodeKind::Base64Decode => &[PortType::Bytes],
             NodeKind::Sha256 => &[PortType::Hash],
-            NodeKind::CanLog { .. } | NodeKind::FilterFrames { .. } => &[PortType::Frames],
+            NodeKind::CanLog { .. } | NodeKind::FilterFrames { .. } | NodeKind::CheckedFrames => {
+                &[PortType::Frames]
+            }
             NodeKind::DbcFile { .. } => &[PortType::Dbc],
             NodeKind::DecodeSignal { .. }
             | NodeKind::SmoothSignal { .. }
             | NodeKind::WaveformSlice { .. } => &[PortType::Signal],
             NodeKind::WaveformFile { .. } => &[PortType::Waveform],
+            NodeKind::RepairFrames { .. } => &[PortType::Reception],
             NodeKind::Preview
             | NodeKind::Plot
             | NodeKind::BusLoad { .. }
-            | NodeKind::PackingPlanner { .. } => &[],
+            | NodeKind::PackingPlanner { .. }
+            | NodeKind::RepairReport => &[],
         }
     }
 
@@ -367,6 +390,14 @@ impl NodeKind {
         let frames = || match input(0) {
             Some(Value::Frames(log)) => Ok(log),
             _ => Err("expected CAN frames"),
+        };
+        let waveform = || match input(0) {
+            Some(Value::Waveform(waveform)) => Ok(waveform),
+            _ => Err("expected a waveform"),
+        };
+        let reception = || match input(0) {
+            Some(Value::Reception(reception)) => Ok(reception),
+            _ => Err("expected a reception"),
         };
         let database = || match input(1) {
             Some(Value::Dbc(database)) => Ok(database),
@@ -432,12 +463,14 @@ impl NodeKind {
                 };
                 Value::Waveform(Arc::new(capture.parse(&first, second.as_deref())?))
             }
-            NodeKind::WaveformSlice { trace, range_ms } => match input(0) {
-                Some(Value::Waveform(waveform)) => {
-                    Value::Signal(Arc::new(waveform.slice(*trace, *range_ms)?))
-                }
-                _ => return Err("expected a waveform".to_owned()),
-            },
+            NodeKind::WaveformSlice { trace, range_ms } => {
+                Value::Signal(Arc::new(waveform()?.slice(*trace, *range_ms)?))
+            }
+            NodeKind::RepairFrames { reading } => {
+                Value::Reception(Arc::new(reading.read(waveform()?)?))
+            }
+            NodeKind::CheckedFrames => Value::Frames(Arc::clone(&reception()?.frames)),
+            NodeKind::RepairReport => Value::Table(Arc::new(reception()?.report())),
         })
     }
 }
