@@ -10,6 +10,7 @@ rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tech-specs/snarl"
 authors = ["tech-specs"]
+publish = false
 
 # Transitive: parlance 0.1.2 needs rustc 1.96. The lockfile pins parlance 0.1.1
 # so MSRV 1.95 keeps building.
@@ -28,5 +29,5 @@ hex = "0.4"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
-snarl-core = { path = "crates/snarl-core" }
-snarl-gui = { path = "crates/snarl-gui" }
+snarl-core = { path = "crates/snarl-core", version = "0.2.0-beta" }
+snarl-gui = { path = "crates/snarl-gui", version = "0.2.0-beta" }
