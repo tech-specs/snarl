@@ -56,7 +56,6 @@ impl UartDecode {
         let rows = self
             .bytes
             .iter()
-            .take(200)
             .map(|b| vec![format!("{:.6}", b.time_s * 1e3), format!("{:02X}", b.value)])
             .collect();
         Table {

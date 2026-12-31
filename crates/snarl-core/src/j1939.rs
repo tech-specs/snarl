@@ -34,11 +34,11 @@ impl CanId {
         let ps = ((id >> 8) & 0xFF) as u8;
         let source = (id & 0xFF) as u8;
         let destination = (pf < 240).then_some(ps);
-        let pgn = if pf < 240 {
-            u32::from(pf) << 8
-        } else {
-            (u32::from(pf) << 8) | u32::from(ps)
-        };
+        // 18-bit PGN: EDP, DP, PF, and PS (PS is 0 for PDU1).
+        let mut pgn = (id >> 8) & 0x3FFFF;
+        if pf < 240 {
+            pgn &= 0x3FF00;
+        }
         Some(PgnInfo {
             pgn,
             priority,
@@ -127,5 +127,13 @@ mod tests {
     #[test]
     fn standard_ids_are_not_j1939() {
         assert!(CanId::new(0x123, false).unwrap().j1939().is_none());
+    }
+
+    #[test]
+    fn data_page_is_part_of_the_pgn() {
+        let page0 = CanId::new(0x18F00400, true).unwrap().j1939().unwrap();
+        let page1 = CanId::new(0x19F00400, true).unwrap().j1939().unwrap();
+        assert_eq!(page0.pgn, 0xF004);
+        assert_eq!(page1.pgn, 0x1F004);
     }
 }

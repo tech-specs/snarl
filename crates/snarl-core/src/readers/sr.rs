@@ -11,7 +11,7 @@ use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use crate::wave::{Channel, Waveform};
+use crate::wave::{Channel, Waveform, MAX_SAMPLES};
 
 const MAX_ENTRIES: usize = 256;
 const MAX_UNCOMPRESSED: u64 = 64 << 20;
@@ -100,8 +100,8 @@ fn parse_session(meta: &str, files: &BTreeMap<String, Vec<u8>>) -> Result<Wavefo
             analog_index = rest.parse().unwrap_or(analog_index + 1);
             analog.push((value.to_owned(), format!("analog-1-{analog_index}")));
         } else if let Some(rest) = key.strip_prefix("probe") {
-            let _ = rest;
-            logic_probes.push(value.to_owned());
+            let bit = rest.parse::<usize>().unwrap_or(1).saturating_sub(1);
+            logic_probes.push((bit, value.to_owned()));
         }
     }
     if samplerate_hz <= 0.0 {
@@ -125,11 +125,11 @@ fn parse_session(meta: &str, files: &BTreeMap<String, Vec<u8>>) -> Result<Wavefo
 
     if let Some(stem) = logic_file {
         let data = concat_chunks(files, &stem)?;
-        let volts = logic_to_volts(&data, unitsize, logic_probes.len().max(1))?;
-        let name = logic_probes
+        let (bit, name) = logic_probes
             .first()
             .cloned()
-            .unwrap_or_else(|| "logic".to_owned());
+            .unwrap_or((0, "logic".to_owned()));
+        let volts = logic_to_volts(&data, unitsize, bit)?;
         let channel = Channel::new(name, volts);
         return Waveform::new(0.0, step_s, channel, None, Default::default());
     }
@@ -141,16 +141,8 @@ fn analog_bytes(files: &BTreeMap<String, Vec<u8>>, stem: &str) -> Result<Vec<u8>
 }
 
 fn concat_chunks(files: &BTreeMap<String, Vec<u8>>, stem: &str) -> Result<Vec<u8>, String> {
-    let mut names: Vec<&String> = files
-        .keys()
-        .filter(|n| n == &stem || n.starts_with(&format!("{stem}-")) || n.starts_with(stem))
-        .collect();
-    names.sort();
-    if names.is_empty() {
-        // analog-1-1-1 style
-        names = files.keys().filter(|n| n.contains(stem)).collect();
-        names.sort();
-    }
+    let mut names: Vec<&String> = files.keys().filter(|n| chunk_belongs(n, stem)).collect();
+    names.sort_by_key(|n| chunk_index(n, stem));
     if names.is_empty() {
         return Err(format!("no sample chunks named {stem}"));
     }
@@ -163,7 +155,25 @@ fn concat_chunks(files: &BTreeMap<String, Vec<u8>>, stem: &str) -> Result<Vec<u8
     Ok(out)
 }
 
+fn chunk_belongs(name: &str, stem: &str) -> bool {
+    name == stem || name.starts_with(&format!("{stem}-"))
+}
+
+fn chunk_index(name: &str, stem: &str) -> u32 {
+    name.strip_prefix(stem)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.split('-').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
 fn analog_volts(data: &[u8]) -> Result<Vec<f32>, String> {
+    if data.len() / 4 > MAX_SAMPLES {
+        return Err(format!(
+            "the capture has {} samples; at most {MAX_SAMPLES} are allowed",
+            data.len() / 4
+        ));
+    }
     if data.len().is_multiple_of(4) && data.len() >= 8 {
         let mut volts = Vec::with_capacity(data.len() / 4);
         for chunk in data.chunks_exact(4) {
@@ -180,16 +190,21 @@ fn analog_volts(data: &[u8]) -> Result<Vec<f32>, String> {
     Err("analog chunk size is not a multiple of 4 bytes".to_owned())
 }
 
-fn logic_to_volts(data: &[u8], unitsize: usize, probes: usize) -> Result<Vec<f32>, String> {
+fn logic_to_volts(data: &[u8], unitsize: usize, bit: usize) -> Result<Vec<f32>, String> {
+    let samples = data.len() / unitsize.max(1);
+    if samples > MAX_SAMPLES {
+        return Err(format!(
+            "the capture has {samples} samples; at most {MAX_SAMPLES} are allowed"
+        ));
+    }
     let mut volts = Vec::new();
     for sample in data.chunks(unitsize) {
         let mut word = 0u64;
         for (i, b) in sample.iter().take(8).enumerate() {
             word |= u64::from(*b) << (8 * i);
         }
-        let bit = word & 1;
-        let _ = probes;
-        volts.push(if bit == 1 { 3.3 } else { 0.0 });
+        let high = (word >> bit) & 1;
+        volts.push(if high == 1 { 3.3 } else { 0.0 });
     }
     if volts.len() < 2 {
         return Err("the logic capture is too short".to_owned());
@@ -279,5 +294,60 @@ mod tests {
     fn synthetic_demo_opens() {
         let wave = read("demo.sr", &synthetic_demo()).unwrap();
         assert!(wave.samples() >= 2);
+    }
+
+    #[test]
+    fn chunks_join_in_numeric_order() {
+        let mut s2 = Vec::new();
+        let mut s10 = Vec::new();
+        for v in [0.0f32, 1.0] {
+            s2.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [2.0f32, 3.0] {
+            s10.extend_from_slice(&v.to_le_bytes());
+        }
+        let bytes = archive(&[
+            ("metadata", b"[device 1]\nsamplerate=1 Hz\nanalog1=CH1\n"),
+            ("analog-1-1-10", s10.as_slice()),
+            ("analog-1-1-2", s2.as_slice()),
+        ]);
+        let wave = read("order.sr", &bytes).unwrap();
+        assert_eq!(wave.samples(), 4);
+        assert!((wave.difference(0) - 0.0).abs() < f32::EPSILON);
+        assert!((wave.difference(2) - 2.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn analog_channel_stems_do_not_share_a_prefix() {
+        let mut ch1 = Vec::new();
+        let mut ch10 = Vec::new();
+        for v in [1.0f32, 1.0] {
+            ch1.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [9.0f32, 9.0] {
+            ch10.extend_from_slice(&v.to_le_bytes());
+        }
+        let bytes = archive(&[
+            ("metadata", b"[device 1]\nsamplerate=1 Hz\nanalog1=CH1\n"),
+            ("analog-1-1-1", ch1.as_slice()),
+            ("analog-1-10-1", ch10.as_slice()),
+        ]);
+        let wave = read("prefix.sr", &bytes).unwrap();
+        assert_eq!(wave.samples(), 2);
+        assert!((wave.difference(0) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn logic_reads_the_listed_probe_bit() {
+        let samples = [0b10u8, 0b10];
+        let bytes = archive(&[
+            (
+                "metadata",
+                b"[device 1]\nsamplerate=1 Hz\nunitsize=1\ncapturefile=logic-1\nprobe2=D1\n",
+            ),
+            ("logic-1-1", &samples),
+        ]);
+        let wave = read("logic.sr", &bytes).unwrap();
+        assert!((wave.difference(0) - 3.3).abs() < 0.01);
     }
 }

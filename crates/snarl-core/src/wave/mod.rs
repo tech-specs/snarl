@@ -106,6 +106,12 @@ impl Waveform {
         if first.volts.is_empty() {
             return Err("the capture has no samples".to_owned());
         }
+        if first.volts.len() > MAX_SAMPLES {
+            return Err(format!(
+                "the capture has {} samples; at most {MAX_SAMPLES} are allowed",
+                first.volts.len()
+            ));
+        }
         let wires = match second {
             Some(second) if second.volts.len() != first.volts.len() => {
                 return Err(format!(

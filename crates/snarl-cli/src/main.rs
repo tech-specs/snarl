@@ -157,16 +157,15 @@ fn run(graph: &Path, out: Option<&Path>, format: &str) -> u8 {
 
 fn eval_status(document: &GraphDocument) -> Option<u8> {
     for node in document.nodes() {
-        match document.eval_result(node.key) {
-            Some(Err(EvalError::Failed(message))) => {
-                eprintln!("{}: {message}", node.kind.title());
-                return Some(classify(message));
-            }
-            Some(Err(EvalError::Cycle)) => {
-                eprintln!("{}: blocked by a cycle", node.kind.title());
-                return Some(EXIT_EVAL);
-            }
-            _ => {}
+        if let Some(Err(error)) = document.eval_result(node.key) {
+            eprintln!("{}: {error}", node.kind.title());
+            return Some(match error {
+                EvalError::Failed(message) => classify(message),
+                EvalError::Cycle
+                | EvalError::MissingInput(_)
+                | EvalError::MissingSetting(_)
+                | EvalError::Upstream => EXIT_EVAL,
+            });
         }
     }
     None

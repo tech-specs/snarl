@@ -53,13 +53,18 @@ pub fn resolve_path(path: &Path, base: &Path) -> PathBuf {
 }
 
 fn relativize_path(path: &Path, base: &Path) -> PathBuf {
-    if path.as_os_str().is_empty() || !path.is_absolute() {
+    if path.as_os_str().is_empty() {
         return path.to_path_buf();
     }
-    match path.strip_prefix(base) {
-        Ok(relative) if !relative.as_os_str().is_empty() => relative.to_path_buf(),
-        _ => path.to_path_buf(),
+    if let Ok(relative) = path.strip_prefix(base) {
+        if !relative.as_os_str().is_empty() && !escapes_parent(relative) {
+            return relative.to_path_buf();
+        }
     }
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    path.to_path_buf()
 }
 
 /// Whether a relative path walks above its start with `..`.
@@ -116,6 +121,15 @@ mod tests {
         assert_eq!(
             relativize_path(Path::new("/elsewhere/demo.log"), base),
             PathBuf::from("/elsewhere/demo.log")
+        );
+    }
+
+    #[test]
+    fn already_relative_paths_inside_the_folder_are_stripped() {
+        let base = Path::new("examples/can-demo");
+        assert_eq!(
+            relativize_path(Path::new("examples/can-demo/demo.log"), base),
+            PathBuf::from("demo.log")
         );
     }
 }

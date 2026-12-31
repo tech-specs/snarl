@@ -109,6 +109,11 @@ fn candump(log: &FrameLog) -> String {
             continue;
         }
         let data = hex::encode_upper(log.payload(frame));
+        if frame.fd {
+            let flags = u8::from(frame.brs) | (u8::from(frame.esi) << 1);
+            out.push_str(&format!("({time:.6}) {channel} {id}##{flags:X}{data}\n"));
+            continue;
+        }
         out.push_str(&format!("({time:.6}) {channel} {id}#{data}\n"));
     }
     out
@@ -138,6 +143,16 @@ fn asc(log: &FrameLog) -> String {
         }
         let payload = log.payload(frame);
         let bytes: String = payload.iter().map(|b| format!(" {b:02X}")).collect();
+        if frame.fd {
+            out.push_str(&format!(
+                "{time:10.6} CANFD {channel} {id} {dir} {} {} d {:>2} {}{bytes}\n",
+                u8::from(frame.brs),
+                u8::from(frame.esi),
+                frame.dlc,
+                payload.len()
+            ));
+            continue;
+        }
         out.push_str(&format!(
             "{time:10.6} {channel} {id} {dir} d {:>2}{bytes}\n",
             payload.len()
@@ -195,5 +210,16 @@ mod tests {
         let text = csv(&log);
         assert!(text.starts_with(&format!("# snarl-frames-csv {FRAME_CSV_SCHEMA}\n")));
         assert!(text.contains("time_s,channel,id"));
+    }
+
+    #[test]
+    fn candump_round_trips_an_fd_frame() {
+        let log = log::parse(b"(1.5) can0 123##1AABBCCDDEEFF0011\n").unwrap();
+        let text = candump(&log);
+        assert!(text.contains("123##1AABBCCDDEEFF0011"), "{text}");
+        let again = log::parse(text.as_bytes()).unwrap();
+        assert!(again.frames[0].fd);
+        assert!(again.frames[0].brs);
+        assert_eq!(again.payload(&again.frames[0]).len(), 8);
     }
 }

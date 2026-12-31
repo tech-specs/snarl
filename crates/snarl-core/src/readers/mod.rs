@@ -65,13 +65,6 @@ pub fn probe(head: &[u8], name: &str) -> Probe {
             detail: "Vector ASCII log".to_owned(),
         };
     }
-    if looks_like_csv(head) {
-        return Probe {
-            format_id: "scope-csv",
-            confidence: Confidence::High,
-            detail: "oscilloscope CSV".to_owned(),
-        };
-    }
     if looks_like_dbc(head) || lower.ends_with(".dbc") {
         return Probe {
             format_id: "dbc",
@@ -81,6 +74,13 @@ pub fn probe(head: &[u8], name: &str) -> Probe {
                 Confidence::Low
             },
             detail: "CAN database".to_owned(),
+        };
+    }
+    if looks_like_csv(head) {
+        return Probe {
+            format_id: "scope-csv",
+            confidence: Confidence::High,
+            detail: "oscilloscope CSV".to_owned(),
         };
     }
     if lower.ends_with(".blf") {
@@ -180,5 +180,12 @@ mod tests {
     fn zip_magic_is_sigrok() {
         let probe = probe(b"PK\x03\x04rest", "capture.sr");
         assert_eq!(probe.format_id, "sigrok-sr");
+    }
+
+    #[test]
+    fn dbc_beats_the_csv_heuristic() {
+        let bytes = b"VERSION \"\"\n\nBO_ 256 EEC1: 8 Vector__XXX\n SG_ EngSpeed : 24|16@1+ (0.125,0) [0|8031.875] \"rpm\" Vector__XXX\n";
+        let found = probe(bytes, "demo.dbc");
+        assert_eq!(found.format_id, "dbc");
     }
 }

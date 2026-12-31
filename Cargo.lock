@@ -3408,6 +3408,7 @@ dependencies = [
  "can-dbc",
  "egui",
  "egui-snarl",
+ "flate2",
  "hex",
  "ron",
  "serde",
