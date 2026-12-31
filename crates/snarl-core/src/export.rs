@@ -214,13 +214,15 @@ mod tests {
 
     #[test]
     fn candump_round_trips_an_fd_frame() {
-        let log = log::parse(b"(1.5) can0 123##1AABBCCDDEEFF0011\n").unwrap();
+        // 12-byte payload: classic `ID#data` is rejected on reimport.
+        let log = log::parse(b"(1.5) can0 123##1AABBCCDDEEFF001122334455\n").unwrap();
         let text = candump(&log);
-        assert!(text.contains("123##1AABBCCDDEEFF0011"), "{text}");
+        assert!(text.contains("123##1AABBCCDDEEFF001122334455"), "{text}");
+        assert!(!text.contains("123#AABB"), "{text}");
         let again = log::parse(text.as_bytes()).unwrap();
         assert!(again.frames[0].fd);
         assert!(again.frames[0].brs);
-        assert_eq!(again.payload(&again.frames[0]).len(), 8);
+        assert_eq!(again.payload(&again.frames[0]).len(), 12);
     }
 
     #[test]

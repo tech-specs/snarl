@@ -293,4 +293,20 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn missing_input_is_an_eval_failure() {
+        let dir = std::env::temp_dir().join(format!("snarl-eval-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("incomplete.ron");
+        std::fs::write(
+            &path,
+            "(version: 5, nodes: [(key: (0), kind: Uppercase, pos: (0.0, 0.0), open: true)], wires: [])\n",
+        )
+        .unwrap();
+        let mut document = storage::load(&path).unwrap();
+        document.evaluate();
+        assert_eq!(eval_status(&document), Some(EXIT_EVAL));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

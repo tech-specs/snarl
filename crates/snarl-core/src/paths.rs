@@ -132,4 +132,15 @@ mod tests {
             PathBuf::from("demo.log")
         );
     }
+
+    #[test]
+    fn load_save_load_does_not_double_relative_paths() {
+        let base = Path::new("examples/can-demo");
+        let stored = Path::new("demo.log");
+        let resolved = resolve_path(stored, base);
+        assert_eq!(resolved, PathBuf::from("examples/can-demo/demo.log"));
+        let saved = relativize_path(&resolved, base);
+        assert_eq!(saved, PathBuf::from("demo.log"));
+        assert_eq!(resolve_path(&saved, base), resolved);
+    }
 }

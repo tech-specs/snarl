@@ -275,6 +275,24 @@ mod tests {
     }
 
     #[test]
+    fn report_keeps_every_decoded_byte() {
+        let bytes = (0..201)
+            .map(|i| UartByte {
+                time_s: f64::from(i) * 1e-3,
+                value: i as u8,
+            })
+            .collect();
+        let decoded = UartDecode {
+            baud: 9_600,
+            auto: false,
+            bytes,
+            framing_errors: 0,
+            hint: None,
+        };
+        assert_eq!(decoded.report().rows.len(), 201);
+    }
+
+    #[test]
     fn bundled_uart_csv_reads_hi() {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/uart-demo/uart.csv");
