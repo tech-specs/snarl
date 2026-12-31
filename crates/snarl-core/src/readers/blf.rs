@@ -74,10 +74,12 @@ impl BlfFrame {
             format!("{:03X}", self.id)
         };
         if self.remote {
-            return format!(
-                "({:.6}) {} {id}#R{:X}\n",
-                self.time_s, self.channel, self.dlc
-            );
+            let dlc = self.dlc.min(15);
+            return if dlc > 8 {
+                format!("({:.6}) {} {id}#R8_{dlc:X}\n", self.time_s, self.channel)
+            } else {
+                format!("({:.6}) {} {id}#R{dlc:X}\n", self.time_s, self.channel)
+            };
         }
         let payload = hex::encode_upper(&self.data);
         if self.fd {
@@ -209,13 +211,14 @@ fn classic_message(time_s: f64, body: &[u8]) -> Option<BlfFrame> {
     }
     let channel = u16::from_le_bytes(body[0..2].try_into().ok()?);
     let flags = body[2];
-    let dlc = body[3].min(8) as usize;
+    let recorded = body[3];
+    let take = (recorded as usize).min(8);
     let id_raw = u32::from_le_bytes(body[4..8].try_into().ok()?);
     let remote = flags & REMOTE_FLAG != 0;
     let data = if remote {
         Vec::new()
     } else {
-        body.get(8..8 + dlc)?.to_vec()
+        body.get(8..8 + take)?.to_vec()
     };
     Some(BlfFrame {
         time_s,
@@ -224,7 +227,7 @@ fn classic_message(time_s: f64, body: &[u8]) -> Option<BlfFrame> {
         extended: id_raw & CAN_ID_EXT != 0,
         data,
         remote,
-        dlc: dlc as u8,
+        dlc: if remote { recorded.min(15) } else { take as u8 },
         fd: false,
         brs: false,
         esi: false,
@@ -425,6 +428,33 @@ mod tests {
         assert_eq!(log.frames[0].kind, crate::can::log::FrameKind::Remote);
         assert!(log.payload(&log.frames[0]).is_empty());
         assert_eq!(log.frames[0].dlc, 2);
+    }
+
+    #[test]
+    fn classic_remote_dlc_above_eight_is_kept() {
+        let mut inner = classic_object(1_000_000, true, &[]);
+        inner[35] = 15;
+        let log = read("r15.blf", &file_with(&wrap_container(&inner, false))).unwrap();
+        assert_eq!(log.frames[0].kind, crate::can::log::FrameKind::Remote);
+        assert_eq!(log.frames[0].dlc, 15);
+    }
+
+    #[test]
+    fn fd_remote_dlc_above_eight_is_kept() {
+        let header_size: u16 = 32;
+        let mut body = vec![0u8; 84];
+        body[0] = 1;
+        body[2] = REMOTE_FLAG;
+        body[3] = 10;
+        body[4..8].copy_from_slice(&0x123u32.to_le_bytes());
+        body[13] = FD_EDL;
+        let object_size = 32 + body.len() as u32;
+        let mut object = lobj_base(header_size, object_size, CAN_FD_MESSAGE);
+        object.extend_from_slice(&lobj_v1_rest(1_000_000));
+        object.extend_from_slice(&body);
+        let log = read("fd-r.blf", &file_with(&object)).unwrap();
+        assert_eq!(log.frames[0].kind, crate::can::log::FrameKind::Remote);
+        assert_eq!(log.frames[0].dlc, 10);
     }
 
     #[test]
