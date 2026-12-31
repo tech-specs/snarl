@@ -1,15 +1,23 @@
 (
-    version: 3,
+    version: 5,
     nodes: [
-        (key: (0), kind: WaveformFile(capture: (path: "examples/waveform-demo/capture.csv", second_path: "", time: None, first: None, second: Auto, probe_factor: 1.0)), pos: (0.0, 60.0), open: true),
+        (key: (0), kind: WaveformFile(capture: (path: "capture.csv", second_path: "", time: None, first: None, second: Auto, probe_factor: 1.0)), pos: (0.0, 60.0), open: true),
         (key: (1), kind: WaveformSlice(trace: Difference, range_ms: None), pos: (340.0, 0.0), open: true),
         (key: (2), kind: WaveformSlice(trace: CommonMode, range_ms: None), pos: (340.0, 220.0), open: true),
         (key: (3), kind: Plot, pos: (780.0, 0.0), open: true),
+        (key: (4), kind: RepairFrames(reading: (interface: ClassicCan(bit_rate: 500000), sample_point: 80, invert: false)), pos: (340.0, 440.0), open: true),
+        (key: (5), kind: RepairReport, pos: (780.0, 440.0), open: true),
+        (key: (6), kind: CheckedFrames, pos: (780.0, 760.0), open: true),
+        (key: (7), kind: BusLoad(rates: (nominal_kbps: 500, data_kbps: 2000), window_ms: 100), pos: (1140.0, 760.0), open: true),
     ],
     wires: [
         (from: (0), output: 0, to: (1), input: 0),
         (from: (0), output: 0, to: (2), input: 0),
+        (from: (0), output: 0, to: (4), input: 0),
         (from: (1), output: 0, to: (3), input: 0),
         (from: (2), output: 0, to: (3), input: 1),
+        (from: (4), output: 0, to: (5), input: 0),
+        (from: (4), output: 0, to: (6), input: 0),
+        (from: (6), output: 0, to: (7), input: 0),
     ],
 )

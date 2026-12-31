@@ -1,0 +1,95 @@
+name: Release
+
+# Builds unsigned archives when a version tag is pushed.
+# This workflow does not create tags. Do not run it by hand to publish.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: snarl-linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: snarl-windows-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: snarl-macos-aarch64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          rustup target add ${{ matrix.target }}
+      - run: cargo build --locked --release --target ${{ matrix.target }} --bin snarl
+      - name: Stage archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="dist/${{ matrix.archive }}"
+          mkdir -p "$dest/docs/licenses/fonts"
+          bin="target/${{ matrix.target }}/release/snarl"
+          if [[ -f "${bin}.exe" ]]; then bin="${bin}.exe"; fi
+          cp "$bin" "$dest/"
+          cp -r examples "$dest/"
+          cp LICENSE LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md CHANGELOG.md README.md "$dest/"
+          if [[ -d docs/licenses/fonts ]]; then cp -r docs/licenses/fonts "$dest/docs/licenses/"; fi
+          cp docs/install.md docs/quickstart.md "$dest/docs/" || true
+          mkdir -p dist
+          if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
+            (cd dist && python -c "import shutil; shutil.make_archive('${{ matrix.archive }}', 'zip', '${{ matrix.archive }}')")
+          else
+            tar -C dist -czf "dist/${{ matrix.archive }}.tar.gz" "${{ matrix.archive }}"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.archive }}
+          path: |
+            dist/${{ matrix.archive }}.tar.gz
+            dist/${{ matrix.archive }}.zip
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+      - name: SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} dist/ \;
+          (cd dist && sha256sum * > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: dist/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+      - name: GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/* --title "${{ github.ref_name }}" --notes-file CHANGELOG.md --verify-tag

@@ -3,30 +3,44 @@ Copyright 2026 tech-specs
 
 This product includes software developed by the following projects and authors:
 
-- egui and eframe — Emil Ernerfeldt (https://github.com/emilk/egui)
+- egui and eframe : Emil Ernerfeldt (https://github.com/emilk/egui)
   Licensed under the MIT License and Apache License 2.0.
 
-- egui-snarl — Zakarum (https://github.com/zakarumych/egui-snarl)
+- egui-snarl : Zakarum (https://github.com/zakarumych/egui-snarl)
   Licensed under the MIT License and Apache License 2.0.
   The name "Snarl" is used with appreciation for the library that provides
   the node-graph foundation of this application.
 
-- egui_plot — Emil Ernerfeldt and contributors
+- egui_plot : Emil Ernerfeldt and contributors
   Licensed under the MIT License and Apache License 2.0.
 
-- can-dbc — marcelbuesing and contributors
+- can-dbc : marcelbuesing and contributors
   Licensed under the MIT License and Apache License 2.0.
 
-- rfd — PolyMeilex and contributors
+- rfd : PolyMeilex and contributors
   Licensed under the MIT License.
 
-- serde — Serde contributors
+- serde : Serde contributors
   Licensed under the MIT License and Apache License 2.0.
+
+- clap : clap-rs contributors
+  Licensed under the MIT License and Apache License 2.0.
+
+- zip : zip-rs contributors
+  Licensed under the MIT License. Used to read sigrok .sr archives.
 
 - ron, sha2, base64, hex, and other crates from the Rust ecosystem
   Used under their respective open-source licenses.
 
+Format references (no code copied):
+- Vector BLF (LOGG/LOBJ) layout
+- sigrok session ZIP layout (https://sigrok.org/wiki/File_format:Sigrok)
+- SAE J1939-21 PDU layout as documented publicly
+
+Bundled fonts (via egui / epaint_default_fonts):
+- See docs/licenses/fonts/ for OFL-1.1 and Ubuntu Font License 1.0 texts.
+
 Inspiration:
-- ComfyUI — for demonstrating the power of composable, visual node workflows.
+- ComfyUI : for demonstrating the power of composable, visual node workflows.
 
 Snarl is open-source software. See LICENSE-MIT, LICENSE-APACHE, and ATTRIBUTION.md.
