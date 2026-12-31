@@ -12,11 +12,13 @@ use egui::{
 use egui_plot::{uniform_grid_spacer, Line, Plot};
 
 use crate::can::bus::BitRates;
+use crate::can::receive;
 use crate::eval::EvalError;
 use crate::node::{NodeKind, Value};
 use crate::signal::{Series, Smoothing, MAX_WINDOW};
 use crate::table::Table;
 use crate::wave::csv::{Capture, SecondWire};
+use crate::wave::reception::{rate_text, Interface, Reading};
 use crate::wave::Trace;
 
 const PREVIEW_CHARS: usize = 2000;
@@ -88,6 +90,10 @@ pub fn settings(
             ui.set_min_width(BODY_WIDTH);
             *changed |= slice_settings(ui, trace, range_ms, inputs);
         }
+        NodeKind::RepairFrames { reading } => {
+            ui.set_min_width(BODY_WIDTH);
+            *changed |= reading_settings(ui, reading);
+        }
         NodeKind::FilterFrames { ids, channel } => {
             ui.set_min_width(BODY_WIDTH);
             *changed |= text_field(ui, ids, "all IDs, or 1A5, 200-2FF, 18FEF100x");
@@ -121,7 +127,9 @@ pub fn settings(
         | NodeKind::Utf8Decode
         | NodeKind::Sha256
         | NodeKind::Preview
-        | NodeKind::Plot => {}
+        | NodeKind::Plot
+        | NodeKind::CheckedFrames
+        | NodeKind::RepairReport => {}
     }
     response
 }
@@ -317,6 +325,71 @@ fn slice_settings(
                 let field = DragValue::new(value).speed(speed).max_decimals(6);
                 changed |= ui.add(field.suffix(" ms")).changed();
             });
+        }
+    }
+    changed
+}
+
+fn reading_settings(ui: &mut Ui, reading: &mut Reading) -> bool {
+    let interfaces = Interface::ALL.map(|i| (i, i.title().to_owned()));
+    let title = reading.interface.title();
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Interface");
+        ComboBox::from_id_salt("interface")
+            .selected_text(title)
+            .show_ui(ui, |ui| {
+                for (interface, name) in interfaces {
+                    let selected = name == title;
+                    // Choosing the current one again keeps its bit rate.
+                    if ui.selectable_label(selected, name).clicked() && !selected {
+                        reading.interface = interface;
+                        changed = true;
+                    }
+                }
+            });
+    });
+    match &mut reading.interface {
+        Interface::ClassicCan { bit_rate } => {
+            changed |= bit_rate_choice(ui, bit_rate, &receive::BIT_RATES, receive::MAX_BIT_RATE);
+        }
+    }
+    changed |= number(ui, "Sample point", &mut reading.sample_point, 50..=95, " %");
+    changed |= ui.checkbox(&mut reading.invert, "Swap wires").changed();
+    ui.weak("Damaged frames are reported, not repaired yet.");
+    changed
+}
+
+/// A list of common bit rates, and a number field for any other. In bit/s.
+fn bit_rate_choice(ui: &mut Ui, bit_rate: &mut u32, common: &[u32], max: u32) -> bool {
+    // Remembers the choice of "Custom" while the rate is still a common one.
+    let custom_id = ui.make_persistent_id("custom bit rate");
+    let was_custom = ui.data(|d| d.get_temp(custom_id)).unwrap_or(false);
+    let mut selected = Some(*bit_rate).filter(|rate| !was_custom && common.contains(rate));
+    let name = |rate: Option<u32>| rate.map_or_else(|| "Custom".to_owned(), rate_text);
+    let options = common.iter().copied().map(Some).chain([None]);
+    let shown = name(selected);
+    let mut changed = false;
+    if choice(
+        ui,
+        "Bit rate",
+        &mut selected,
+        shown,
+        options.map(|rate| (rate, name(rate))),
+    ) {
+        ui.data_mut(|d| d.insert_temp(custom_id, selected.is_none()));
+        if let Some(rate) = selected {
+            changed = rate != *bit_rate;
+            *bit_rate = rate;
+        }
+    }
+    if selected.is_none() {
+        let mut kbps = f64::from(*bit_rate) / 1e3;
+        let limits = 0.001..=f64::from(max) / 1e3;
+        if number(ui, "Custom rate", &mut kbps, limits, " kbit/s") {
+            let rate = (kbps * 1e3).round() as u32;
+            changed |= rate != *bit_rate;
+            *bit_rate = rate;
         }
     }
     changed
@@ -620,6 +693,23 @@ mod tests {
             assert!(!number(ui, "factor", &mut factor, 0.001..=1000.0, ""));
         });
         assert_eq!(factor, -10.0);
+    }
+
+    #[test]
+    fn showing_repair_frames_keeps_any_bit_rate() {
+        for bit_rate in [1, 33_333, 83_333, 500_000, 1_000_000] {
+            let kind = NodeKind::RepairFrames {
+                reading: Reading {
+                    interface: Interface::ClassicCan { bit_rate },
+                    ..Reading::default()
+                },
+            };
+            let mut shown = kind.clone();
+            egui::__run_test_ui(|ui| {
+                assert!(!settings(ui, &mut shown, &[], None).changed);
+            });
+            assert_eq!(shown, kind);
+        }
     }
 
     #[test]
