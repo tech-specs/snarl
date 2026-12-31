@@ -217,6 +217,9 @@ fn capture_settings(
             selected,
             options.into_iter().chain(columns),
         );
+        if two_files {
+            changed |= column_choice(ui, "Time of second wire", &mut capture.second_time, names);
+        }
         changed |= number(
             ui,
             "Multiply voltages by",
@@ -243,7 +246,7 @@ fn capture_settings(
 }
 
 /// Columns to offer while the file could not be read.
-const UNKNOWN_COLUMNS: usize = 8;
+const UNKNOWN_COLUMNS: usize = 64;
 
 fn column_count(names: &[String]) -> usize {
     match names.len() {
@@ -335,8 +338,11 @@ fn number<N: egui::emath::Numeric>(
 ) -> bool {
     ui.horizontal(|ui| {
         ui.label(label);
-        ui.add(DragValue::new(value).range(range).suffix(suffix))
-            .changed()
+        // Only edits have to stay in range. Showing a value must not change it.
+        let field = DragValue::new(value)
+            .range(range)
+            .clamp_existing_to_range(false);
+        ui.add(field.suffix(suffix)).changed()
     })
     .inner
 }
@@ -605,6 +611,15 @@ mod tests {
             });
             assert_eq!(shown, kind);
         }
+    }
+
+    #[test]
+    fn showing_a_number_out_of_range_keeps_it() {
+        let mut factor = -10.0;
+        egui::__run_test_ui(|ui| {
+            assert!(!number(ui, "factor", &mut factor, 0.001..=1000.0, ""));
+        });
+        assert_eq!(factor, -10.0);
     }
 
     #[test]

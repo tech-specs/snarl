@@ -23,6 +23,9 @@ pub struct Capture {
     pub time: Option<usize>,
     pub first: Option<usize>,
     pub second: SecondWire,
+    /// Time column of the second file.
+    #[serde(default)]
+    pub second_time: Option<usize>,
     /// Voltages are multiplied by this.
     pub probe_factor: f64,
 }
@@ -35,6 +38,7 @@ impl Default for Capture {
             time: None,
             first: None,
             second: SecondWire::Auto,
+            second_time: None,
             probe_factor: 1.0,
         }
     }
@@ -80,10 +84,11 @@ impl Capture {
 
         let other_text = decode(second);
         let other = Layout::detect(&other_text).map_err(in_second_file)?;
+        let other_time = self.second_time.or(other.time);
         let column = match self.second {
             SecondWire::Column(column) => column,
             SecondWire::Auto => other
-                .first_voltage(other.time)
+                .first_voltage(other_time)
                 .ok_or_else(|| in_second_file(other.explain("no voltage column found")))?,
             SecondWire::None => {
                 return Err("a second file is chosen, but the second wire is off".to_owned())
@@ -91,7 +96,7 @@ impl Capture {
         };
         let a = layout.read(&text, time, &[first], self.probe_factor)?;
         let b = other
-            .read(&other_text, other.time, &[column], self.probe_factor)
+            .read(&other_text, other_time, &[column], self.probe_factor)
             .map_err(in_second_file)?;
         let apart = |x: f64, y: f64| (x - y).abs() > 0.5 * a.step_s;
         let end = |data: &Data| data.start_s + data.step_s * data.samples() as f64;
@@ -189,7 +194,7 @@ impl Layout {
             .collect();
         name_columns(&mut columns, &rows);
 
-        let timing = header_timing(&rows);
+        let timing = header_timing(&rows, delimiter);
         let time = if timing.is_some() {
             // The first column then only counts the samples.
             columns.iter().position(|c| c.used)
@@ -262,11 +267,8 @@ impl Layout {
             }
             let number = number + 1;
             let missing = || format!("line {number}: a value is missing or not a number");
-            // With timing from the header, the column is only a counter.
-            let seconds = row[0].ok_or_else(missing)? * self.columns[time].scale;
-            if self.timing.is_none() {
-                clock.add(seconds, number);
-            }
+            let position = row[0].ok_or_else(missing)?;
+            clock.add(position, number);
             for ((values, value), column) in volts.iter_mut().zip(&row[1..]).zip(voltages) {
                 let volt = value.ok_or_else(missing)? * self.columns[*column].scale * factor;
                 let volt = volt as f32;
@@ -282,9 +284,19 @@ impl Layout {
                 ));
             }
         }
+        let (start, step) = clock.finish()?;
         let (start_s, step_s) = match self.timing {
-            Some(timing) => timing,
-            None => clock.finish()?,
+            // The column then only counts the samples.
+            Some(timing) if (step - 1.0).abs() < 1e-6 => timing,
+            Some(_) => {
+                return Err(format!(
+                    "the header gives the time between samples, but their numbers go up by {step}"
+                ))
+            }
+            None => {
+                let scale = self.columns[time].scale;
+                (start * scale, step * scale)
+            }
         };
         let channels = voltages
             .iter()
@@ -299,12 +311,10 @@ impl Layout {
     }
 }
 
-/// Checks that times are evenly spaced without keeping them all.
+/// Checks that times are evenly spaced.
 #[derive(Default)]
 struct Clock {
-    start: f64,
-    last: f64,
-    count: usize,
+    times: Vec<f64>,
     /// Smallest and largest step, each with the line it leads to.
     shortest: Option<(f64, usize)>,
     longest: Option<(f64, usize)>,
@@ -312,10 +322,8 @@ struct Clock {
 
 impl Clock {
     fn add(&mut self, time: f64, line: usize) {
-        if self.count == 0 {
-            self.start = time;
-        } else {
-            let step = time - self.last;
+        if let Some(last) = self.times.last() {
+            let step = time - last;
             if self.shortest.is_none_or(|(s, _)| step < s) {
                 self.shortest = Some((step, line));
             }
@@ -323,15 +331,16 @@ impl Clock {
                 self.longest = Some((step, line));
             }
         }
-        self.last = time;
-        self.count += 1;
+        self.times.push(time);
     }
 
     fn finish(self) -> Result<(f64, f64), String> {
-        let (Some(shortest), Some(longest)) = (self.shortest, self.longest) else {
+        let (Some(shortest), Some(longest), [start, .., last]) =
+            (self.shortest, self.longest, self.times.as_slice())
+        else {
             return Err("the capture has only one sample".to_owned());
         };
-        let step = (self.last - self.start) / (self.count - 1) as f64;
+        let step = (last - start) / (self.times.len() - 1) as f64;
         // Written times are rounded, so steps vary, but a missing sample
         // doubles one.
         let uneven = |line: usize| {
@@ -346,7 +355,21 @@ impl Clock {
         if longest.0 >= 1.5 * step {
             return Err(uneven(longest.1));
         }
-        Ok((self.start, step))
+        // Small differences can add up, for example if the rate changes.
+        let off = |(i, time): (usize, &f64)| (time - (start + i as f64 * step)).abs();
+        if self
+            .times
+            .iter()
+            .enumerate()
+            .map(off)
+            .any(|d| d > 0.5 * step)
+        {
+            return Err(
+                "the time between samples changes during the capture; it must stay the same"
+                    .to_owned(),
+            );
+        }
+        Ok((*start, step))
     }
 }
 
@@ -459,11 +482,11 @@ fn name_columns(columns: &mut [Column], rows: &[Vec<&str>]) {
 
 /// `Start` and `Increment` columns whose values are in the line below, in
 /// files that number their samples.
-fn header_timing(rows: &[Vec<&str>]) -> Option<(f64, f64)> {
+fn header_timing(rows: &[Vec<&str>], delimiter: char) -> Option<(f64, f64)> {
     rows.windows(2).find_map(|pair| {
         let value = |name: &str| {
             let column = pair[0].iter().position(|c| c.eq_ignore_ascii_case(name))?;
-            pair[1].get(column)?.parse::<f64>().ok()
+            parse_number(pair[1].get(column)?, delimiter)
         };
         Some((value("Start")?, value("Increment")?))
     })
@@ -546,6 +569,49 @@ mod tests {
         .unwrap();
         check(&wave, -6e-3, 2e-6, &[1.2, 1.3], &[0.8, 0.7]);
         assert_eq!(wave.columns[0][..3], ["X", "CH1", "CH2"]);
+    }
+
+    #[test]
+    fn timing_in_the_header_can_use_decimal_commas() {
+        let text = "X;CH1;Start;Increment\nSequence;Volt;-1,5;0,5\n0;1,2;;\n1;1,3;;\n";
+        check(&parse(text).unwrap(), -1.5, 0.5, &[1.2, 1.3], &[]);
+    }
+
+    #[test]
+    fn numbered_samples_must_be_complete() {
+        for numbers in [[0, 1, 3], [0, 1, 1], [2, 1, 0], [0, 2, 4]] {
+            let mut text = "X,CH1,Start,Increment\nSequence,Volt,0,0.001\n".to_owned();
+            for number in numbers {
+                text += &format!("{number},1.5,,\n");
+            }
+            assert!(parse(&text).is_err(), "{numbers:?}");
+        }
+    }
+
+    #[test]
+    fn a_changing_sample_rate_is_rejected() {
+        let mut time = 0.0;
+        let mut text = "t,v\n".to_owned();
+        for i in 0..100 {
+            text += &format!("{time:.1},1\n");
+            time += if i < 50 { 1.0 } else { 1.4 };
+        }
+        let error = parse(&text).unwrap_err();
+        assert!(error.contains("changes during the capture"), "{error}");
+    }
+
+    #[test]
+    fn the_time_column_of_the_second_file_can_be_chosen() {
+        let first = b"v,t\n1,0\n5,1\n2,2\n";
+        let second = b"v,t\n3,0\n1,1\n4,2\n";
+        let mut capture = Capture {
+            time: Some(1),
+            ..Capture::default()
+        };
+        assert!(capture.parse(first, Some(second)).is_err());
+        capture.second_time = Some(1);
+        let wave = capture.parse(first, Some(second)).unwrap();
+        check(&wave, 0.0, 1.0, &[1.0, 5.0, 2.0], &[3.0, 1.0, 4.0]);
     }
 
     #[test]
