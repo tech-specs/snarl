@@ -75,7 +75,11 @@ impl Levels {
     /// Shorter ones are ringing or noise.
     pub fn edges(&self, shortest: f64) -> (bool, Vec<Edge>) {
         let mut edges = Vec::new();
-        let mut lasting = self.starts_high;
+        // A short pulse at the start says as little as any other. A short low
+        // level is kept, because a frame may start right after it.
+        let first_end = self.crossings.first().copied().unwrap_or(self.end);
+        let starts_high = self.starts_high && first_end >= shortest;
+        let mut lasting = starts_high;
         let ends = self.crossings.iter().skip(1).chain([&self.end]);
         for (i, (from, to)) in self.crossings.iter().zip(ends).enumerate() {
             let high = self.starts_high != (i % 2 == 0);
@@ -84,7 +88,7 @@ impl Levels {
                 edges.push(Edge { at: *from, high });
             }
         }
-        (self.starts_high, edges)
+        (starts_high, edges)
     }
 }
 
@@ -124,6 +128,9 @@ mod tests {
                 high: true
             }]
         );
+        let (first, edges) = levels(&[2.0, 0.0, 0.0, 0.0, 2.0, 2.0, 2.0], false).edges(1.5);
+        assert!(!first);
+        assert_eq!(edges.len(), 1);
     }
 
     #[test]

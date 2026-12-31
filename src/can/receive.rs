@@ -35,6 +35,10 @@ const IDLE: f64 = 9.0;
 const FAST_DATA: f64 = 0.15;
 /// Six dominant bits in a row. Slow edges can change the length a little.
 const ERROR_FLAG: f64 = 5.5;
+/// A frame never has more than 6 equal bits in a row before its end. After more
+/// recessive ones, a dominant bit starts a frame or an overload flag, which only
+/// asks for a pause.
+const LONGEST_RUN: f64 = 6.5;
 /// Largest deviation from the bit rate, as a fraction. Nodes stay within 1.6 %.
 const MAX_CLOCK_ERROR: f64 = 0.03;
 
@@ -87,13 +91,15 @@ pub fn read(
                 !decode(waveform, &levels, bit, sample_point).1.is_empty()
             }
         });
-        Some(match other {
-            Some(rate) => format!(
+        let can_fd = attempts.iter().any(|a| a.outcome == Err(Failure::CanFd));
+        match other {
+            Some(rate) => Some(format!(
                 "Frames can be read at {}. Check the bit rate.",
                 rate_text(rate)
-            ),
-            None => "No frame could be read at this or any common bit rate.".to_owned(),
-        })
+            )),
+            None if can_fd => None, // their number says it all
+            None => Some("No frame could be read at this or any common bit rate.".to_owned()),
+        }
     };
     let span_ns = nanoseconds(waveform.end_s() - waveform.start_s);
     Ok(Reception {
@@ -124,7 +130,7 @@ fn decode(
     for burst in bursts(levels, bit, sample_point) {
         let start_s = waveform.start_s + burst.edges[0] * waveform.step_s;
         let clock = Clock::fit(&burst.edges, bit);
-        let flag = burst.flag.map(|at| clock.nearest_bit(at));
+        let flag = burst.flag.map(|at| (at - clock.start) / clock.bit);
         let mut id = None;
         let mut result = Reader::new(levels, clock, sample_point).frame(flag, &mut id);
         if result.is_err() {
@@ -185,7 +191,7 @@ struct Burst {
     edges: Vec<f64>,
     /// Start of the error flag, if one ends the burst.
     flag: Option<f64>,
-    /// The bus was not seen idle before, so the start may be missing.
+    /// Too little of the bus was seen before, so the start may be missing.
     began_before: bool,
 }
 
@@ -199,10 +205,16 @@ fn bursts(levels: &Levels, bit: f64, sample_point: f64) -> Vec<Burst> {
             if recessive_from.is_some() {
                 continue; // the end of a pulse that was no start bit
             }
-            let long = |from: f64| at - from >= ERROR_FLAG * bit;
             if let Some(burst) = bursts.last_mut() {
+                let start = i.checked_sub(1).map(|p| edges[p].at);
+                let pause = i.checked_sub(2).map(|p| edges[p].at);
+                let is_flag = |start: &f64| {
+                    at - start >= ERROR_FLAG * bit
+                        && (burst.edges.len() == 1
+                            || pause.is_none_or(|pause| start - pause < LONGEST_RUN * bit))
+                };
                 // Overwritten by later levels: only the last one counts.
-                burst.flag = i.checked_sub(1).map(|p| edges[p].at).filter(|f| long(*f));
+                burst.flag = start.filter(is_flag);
             }
             recessive_from = Some(at);
             continue;
@@ -226,7 +238,7 @@ fn bursts(levels: &Levels, bit: f64, sample_point: f64) -> Vec<Burst> {
             _ if idle || !starts_dominant => bursts.push(Burst {
                 edges: vec![at],
                 flag: None,
-                began_before: !idle,
+                began_before: at - quiet_from < LONGEST_RUN * bit,
             }),
             _ => {}
         }
@@ -343,12 +355,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Reads the frame. `flag` is the bit at which an error flag starts. `id` is
+    /// Reads the frame. `flag` is where an error flag starts, in bits. `id` is
     /// set as soon as it was read, also if the frame then fails.
     fn frame(&mut self, flag: Option<f64>, id: &mut Option<CanId>) -> Result<Received, Failure> {
         let content = self.content(id).map_err(|failure| {
             // The node that found the error raises its flag at the next bit.
-            let overwritten = flag.is_some_and(|flag| flag <= f64::from(self.next));
+            let overwritten = flag.is_some_and(|flag| flag < f64::from(self.next) + 0.5);
             match failure {
                 Failure::Stuffing | Failure::Format | Failure::Crc if overwritten => {
                     Failure::CutOff
@@ -368,7 +380,9 @@ impl<'a> Reader<'a> {
             if self.wire_bit()? || is_last {
                 continue;
             }
-            if flag.is_none_or(|flag| flag + 1.0 < after) {
+            // The dominant bit has to be part of the flag.
+            let sampled = f64::from(self.next - 1) + self.sample_point;
+            if !flag.is_some_and(|flag| flag >= after - 1.5 && flag <= sampled) {
                 return Err(Failure::Format);
             }
             error_flag = true;
@@ -613,6 +627,12 @@ mod tests {
             // An overload flag only asks for a pause.
             let attempt = single(&format!("{}{flag}", frame.bits));
             assert_eq!((attempt.outcome, attempt.error_flag), (Ok(()), false));
+            // It does not excuse a wrong bit before it, or reject the frame.
+            for end in ["1001111111", "1011011111"] {
+                let attempt = single(&format!("{content}{end}11{flag}"));
+                let expected = (Err(Failure::Format), false);
+                assert_eq!((attempt.outcome, attempt.error_flag), expected, "{end}");
+            }
         }
     }
 
@@ -645,6 +665,14 @@ mod tests {
     fn frames_at_the_ends_of_the_capture() {
         let sent = sent();
         let (first, second) = (&sent[9], &sent[10]);
+        // Noise at the first sample does not matter.
+        let levels: Vec<_> = [(false, 0.1), (true, 3.0)]
+            .into_iter()
+            .chain(first.bits.bytes().map(|b| (b == b'1', 1.0)))
+            .chain([(true, 5.0)])
+            .collect();
+        let wave = Bus::default().capture(&levels, 1.0, 1);
+        assert_eq!(read_frames(&wave, 500_000).1.len(), 1);
         // A capture that a frame triggered may start just before it.
         let bits = format!("111{}{PAUSE}{}{PAUSE}", first.bits, second.bits);
         let wave = Bus::default().bits(&bits, 1.0, 1);
@@ -771,6 +799,12 @@ mod tests {
             assert_eq!(attempts.len(), 1, "{fast}");
             assert_eq!(attempts[0].outcome, Err(Failure::CanFd));
             assert_eq!(attempts[0].id, CanId::new(0x155, false));
+            // Also shortly after the start of the capture. The frame count then
+            // needs no hint.
+            let wave = bus.capture(&levels[IDLE_BUS.len() - 7..], 1.0, 1);
+            let reception = read(&wave, 500_000, 80, false).unwrap();
+            assert_eq!(reception.attempts[0].outcome, Err(Failure::CanFd));
+            assert_eq!(reception.hint, None);
         }
     }
 
