@@ -42,6 +42,23 @@ are in [ADR-0002](docs/adr/0002-can-workbench.md).
 On Linux, the file dialogs need an XDG desktop portal or `zenity`. Without
 either, type the path into the node.
 
+## Waveforms
+
+Look at the voltages behind the frames, from an oscilloscope capture saved as
+CSV:
+
+| Node | What it does |
+|------|--------------|
+| Waveform File | Reads one or two voltages with their time column. Finds columns and units by itself; both can be corrected. Up to 10 million samples. |
+| Waveform Slice | Turns one wire, the difference or the common mode into a signal for Plot, optionally for a limited time range. |
+
+To try it, load `examples/waveform-demo/demo.ron`. It shows three CAN frames: a
+clean one, one with ringing and one with slow edges and noise. The capture is
+synthetic, and files from real oscilloscopes have not been tried yet.
+
+Reading and repairing frames from waveforms comes next; see
+[ADR-0003](docs/adr/0003-waveform-repair.md).
+
 ## Build & Run
 
 ```bash

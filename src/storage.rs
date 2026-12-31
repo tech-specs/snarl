@@ -16,8 +16,9 @@ use crate::document::{CommandError, GraphDocument};
 use crate::node::{NodeKey, NodeKind, Wire};
 
 /// Bump on any incompatible change, and migrate older versions in [`parse`].
-/// Version 2 added the CAN nodes; version 1 files are valid as they are.
-const VERSION: u32 = 2;
+/// Version 2 added the CAN nodes and version 3 the waveform nodes. Files of
+/// earlier versions are valid as they are.
+const VERSION: u32 = 3;
 const OLDEST_VERSION: u32 = 1;
 
 #[derive(Debug)]
@@ -192,7 +193,7 @@ mod tests {
             .unwrap();
         }
         let text = serialize(&doc).unwrap();
-        assert!(text.contains("version: 2"));
+        assert!(text.contains("version: 3"));
         let kinds = |doc: &GraphDocument| -> Vec<NodeKind> {
             doc.nodes().into_iter().map(|n| n.kind).collect()
         };
@@ -206,8 +207,8 @@ mod tests {
             parse(&SAMPLE.replace(from, to)).err().unwrap()
         };
         assert!(matches!(
-            parse("(version: 3, something_new: [1])").err().unwrap(),
-            StorageError::UnsupportedVersion(3)
+            parse("(version: 4, something_new: [1])").err().unwrap(),
+            StorageError::UnsupportedVersion(4)
         ));
         assert!(matches!(
             error("key: (7)", "key: (3)"),

@@ -210,19 +210,26 @@ impl SnarlApp {
     /// Opens a file dialog where needed. This blocks until it is closed.
     fn run_file_action(&mut self, key: NodeKey, action: FileAction) {
         match action {
-            FileAction::Choose => self.choose_file(key),
+            FileAction::Choose | FileAction::ChooseSecond => self.choose_file(key, action),
             FileAction::Reload => self.document.reload(key),
             FileAction::ExportCsv => self.export_csv(key),
         }
     }
 
-    fn choose_file(&mut self, key: NodeKey) {
+    fn choose_file(&mut self, key: NodeKey, action: FileAction) {
         let Ok(mut kind) = self.document.kind(key).cloned() else {
             return;
         };
         let (name, extensions, path): (_, &[&str], _) = match &mut kind {
             NodeKind::CanLog { path } => ("CAN logs", &["log", "asc", "txt"], path),
             NodeKind::DbcFile { path } => ("DBC files", &["dbc"], path),
+            NodeKind::WaveformFile { capture } => {
+                let path = match action {
+                    FileAction::ChooseSecond => &mut capture.second_path,
+                    _ => &mut capture.path,
+                };
+                ("Oscilloscope captures", &["csv", "txt"], path)
+            }
             _ => return,
         };
         let picked = rfd::FileDialog::new()
@@ -313,12 +320,16 @@ fn example_graph() -> GraphDocument {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn can_demo_evaluates_without_errors() {
-        let path = std::path::Path::new("examples/can-demo/demo.ron");
-        let mut document = crate::storage::load(path).unwrap();
-        document.evaluate();
-        for node in document.nodes() {
-            assert!(document.value(node.key).is_some(), "{:?}", node.kind);
+    fn demos_evaluate_without_errors() {
+        for path in [
+            "examples/can-demo/demo.ron",
+            "examples/waveform-demo/demo.ron",
+        ] {
+            let mut document = crate::storage::load(path.as_ref()).unwrap();
+            document.evaluate();
+            for node in document.nodes() {
+                assert!(document.value(node.key).is_some(), "{:?}", node.kind);
+            }
         }
     }
 

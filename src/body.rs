@@ -3,7 +3,7 @@
 // Drawing never touches files. Buttons that need one return a `FileAction`,
 // which the application carries out after the frame.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use egui::{
     Color32, ComboBox, DragValue, Grid, Id, PopupCloseBehavior, RichText, ScrollArea, Sense,
@@ -16,6 +16,8 @@ use crate::eval::EvalError;
 use crate::node::{NodeKind, Value};
 use crate::signal::{Series, Smoothing, MAX_WINDOW};
 use crate::table::Table;
+use crate::wave::csv::{Capture, SecondWire};
+use crate::wave::Trace;
 
 const PREVIEW_CHARS: usize = 2000;
 const SUMMARY_CHARS: usize = 24;
@@ -35,6 +37,8 @@ const SERIES_COLORS: [Color32; 4] = [
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FileAction {
     Choose,
+    /// The second file of a capture with one file per wire.
+    ChooseSecond,
     Reload,
     ExportCsv,
 }
@@ -45,8 +49,14 @@ pub struct SettingsResponse {
     pub file: Option<FileAction>,
 }
 
-/// Draws the settings of a node and applies edits to `kind`.
-pub fn settings(ui: &mut Ui, kind: &mut NodeKind, inputs: &[Option<&Value>]) -> SettingsResponse {
+/// Draws the settings of a node and applies edits to `kind`. `own` is the
+/// current result of the node itself.
+pub fn settings(
+    ui: &mut Ui,
+    kind: &mut NodeKind,
+    inputs: &[Option<&Value>],
+    own: Option<&Value>,
+) -> SettingsResponse {
     // Applies to the result below as well, except where that asks for more.
     ui.set_max_width(BODY_WIDTH);
     let mut response = SettingsResponse::default();
@@ -61,23 +71,22 @@ pub fn settings(ui: &mut Ui, kind: &mut NodeKind, inputs: &[Option<&Value>]) -> 
         }
         NodeKind::CanLog { path } | NodeKind::DbcFile { path } => {
             ui.set_min_width(BODY_WIDTH);
-            let mut text = path.to_string_lossy().into_owned();
-            if text_field(ui, &mut text, "path") {
-                *path = PathBuf::from(text);
-                *changed = true;
-            }
-            ui.horizontal(|ui| {
-                if ui.button("Browse…").clicked() {
-                    response.file = Some(FileAction::Choose);
-                }
-                let has_path = !path.as_os_str().is_empty();
-                if ui
-                    .add_enabled(has_path, egui::Button::new("Reload"))
-                    .clicked()
-                {
-                    response.file = Some(FileAction::Reload);
-                }
-            });
+            *changed |= path_field(ui, path, "path");
+            response.file = file_buttons(ui, path);
+        }
+        NodeKind::WaveformFile { capture } => {
+            ui.set_min_width(BODY_WIDTH);
+            let names = match own {
+                Some(Value::Waveform(waveform)) => waveform.columns.each_ref().map(Vec::as_slice),
+                _ => [&[][..], &[][..]],
+            };
+            let (edited, file) = capture_settings(ui, capture, names);
+            *changed |= edited;
+            response.file = file;
+        }
+        NodeKind::WaveformSlice { trace, range_ms } => {
+            ui.set_min_width(BODY_WIDTH);
+            *changed |= slice_settings(ui, trace, range_ms, inputs);
         }
         NodeKind::FilterFrames { ids, channel } => {
             ui.set_min_width(BODY_WIDTH);
@@ -151,6 +160,168 @@ pub fn result(
     None
 }
 
+fn path_field(ui: &mut Ui, path: &mut PathBuf, hint: &str) -> bool {
+    let mut text = path.to_string_lossy().into_owned();
+    let changed = text_field(ui, &mut text, hint);
+    if changed {
+        *path = PathBuf::from(text);
+    }
+    changed
+}
+
+fn file_buttons(ui: &mut Ui, path: &Path) -> Option<FileAction> {
+    ui.horizontal(|ui| {
+        let browse = ui.button("Browse…").clicked();
+        let has_path = !path.as_os_str().is_empty();
+        let reload = ui
+            .add_enabled(has_path, egui::Button::new("Reload"))
+            .clicked();
+        match (browse, reload) {
+            (true, _) => Some(FileAction::Choose),
+            (_, true) => Some(FileAction::Reload),
+            _ => None,
+        }
+    })
+    .inner
+}
+
+/// `names` are the columns of both files, once they could be read.
+fn capture_settings(
+    ui: &mut Ui,
+    capture: &mut Capture,
+    names: [&[String]; 2],
+) -> (bool, Option<FileAction>) {
+    let mut changed = path_field(ui, &mut capture.path, "path");
+    let mut file = file_buttons(ui, &capture.path);
+    let two_files = !capture.second_path.as_os_str().is_empty();
+    ui.collapsing("Columns and probe", |ui| {
+        changed |= column_choice(ui, "Time", &mut capture.time, names[0]);
+        changed |= column_choice(ui, "First wire", &mut capture.first, names[0]);
+
+        let names = names[usize::from(two_files)];
+        let selected = match capture.second {
+            SecondWire::Auto => "automatic".to_owned(),
+            SecondWire::None => "none".to_owned(),
+            SecondWire::Column(column) => column_name(names, column),
+        };
+        let options = [
+            (SecondWire::Auto, "automatic".to_owned()),
+            (SecondWire::None, "none".to_owned()),
+        ];
+        let columns = (0..column_count(names))
+            .map(|column| (SecondWire::Column(column), column_name(names, column)));
+        changed |= choice(
+            ui,
+            "Second wire",
+            &mut capture.second,
+            selected,
+            options.into_iter().chain(columns),
+        );
+        if two_files {
+            changed |= column_choice(ui, "Time of second wire", &mut capture.second_time, names);
+        }
+        changed |= number(
+            ui,
+            "Multiply voltages by",
+            &mut capture.probe_factor,
+            0.001..=1000.0,
+            "",
+        );
+        ui.label("If the second wire has its own file:");
+        ui.horizontal(|ui| {
+            if ui.button("Browse…").clicked() {
+                file = Some(FileAction::ChooseSecond);
+            }
+            if ui
+                .add_enabled(two_files, egui::Button::new("Clear"))
+                .clicked()
+            {
+                capture.second_path = PathBuf::new();
+                changed = true;
+            }
+        });
+        changed |= path_field(ui, &mut capture.second_path, "no second file");
+    });
+    (changed, file)
+}
+
+/// Columns to offer while the file could not be read.
+const UNKNOWN_COLUMNS: usize = 64;
+
+fn column_count(names: &[String]) -> usize {
+    match names.len() {
+        0 => UNKNOWN_COLUMNS,
+        count => count,
+    }
+}
+
+fn column_name(names: &[String], column: usize) -> String {
+    let unnamed = || format!("Column {}", column.saturating_add(1));
+    names.get(column).cloned().unwrap_or_else(unnamed)
+}
+
+fn column_choice(ui: &mut Ui, label: &str, column: &mut Option<usize>, names: &[String]) -> bool {
+    let automatic = || "automatic".to_owned();
+    let selected = column.map_or_else(automatic, |c| column_name(names, c));
+    let columns = (0..column_count(names)).map(|c| (Some(c), column_name(names, c)));
+    let options = [(None, automatic())].into_iter().chain(columns);
+    choice(ui, label, column, selected, options)
+}
+
+/// A labeled drop-down list.
+fn choice<T: PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    selected: String,
+    options: impl Iterator<Item = (T, String)>,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ComboBox::from_id_salt(label)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                for (option, name) in options {
+                    changed |= ui.selectable_value(value, option, name).changed();
+                }
+            });
+    });
+    changed
+}
+
+fn slice_settings(
+    ui: &mut Ui,
+    trace: &mut Trace,
+    range_ms: &mut Option<(f64, f64)>,
+    inputs: &[Option<&Value>],
+) -> bool {
+    let options = Trace::ALL.map(|t| (t, t.title().to_owned()));
+    let selected = trace.title().to_owned();
+    let mut changed = choice(ui, "Show", trace, selected, options.into_iter());
+
+    let mut limited = range_ms.is_some();
+    if ui.checkbox(&mut limited, "Limit time range").changed() {
+        *range_ms = limited.then(|| match inputs.first() {
+            Some(Some(Value::Waveform(w))) => (w.start_s * 1e3, w.end_s() * 1e3),
+            _ => (0.0, 1.0),
+        });
+        changed = true;
+    }
+    if let Some((from, to)) = range_ms {
+        // Fine enough to pick single bits of a fast bus.
+        let speed = ((*to - *from).abs() / 200.0).clamp(1e-5, 100.0);
+        for (label, value) in [("From", from), ("To", to)] {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                let field = DragValue::new(value).speed(speed).max_decimals(6);
+                changed |= ui.add(field.suffix(" ms")).changed();
+            });
+        }
+    }
+    changed
+}
+
 fn text_field(ui: &mut Ui, text: &mut String, hint: &str) -> bool {
     let edit = TextEdit::singleline(text)
         .hint_text(hint)
@@ -167,8 +338,11 @@ fn number<N: egui::emath::Numeric>(
 ) -> bool {
     ui.horizontal(|ui| {
         ui.label(label);
-        ui.add(DragValue::new(value).range(range).suffix(suffix))
-            .changed()
+        // Only edits have to stay in range. Showing a value must not change it.
+        let field = DragValue::new(value)
+            .range(range)
+            .clamp_existing_to_range(false);
+        ui.add(field.suffix(suffix)).changed()
     })
     .inner
 }
@@ -433,10 +607,19 @@ mod tests {
             };
             let mut shown = kind.clone();
             egui::__run_test_ui(|ui| {
-                assert!(!settings(ui, &mut shown, &[]).changed);
+                assert!(!settings(ui, &mut shown, &[], None).changed);
             });
             assert_eq!(shown, kind);
         }
+    }
+
+    #[test]
+    fn showing_a_number_out_of_range_keeps_it() {
+        let mut factor = -10.0;
+        egui::__run_test_ui(|ui| {
+            assert!(!number(ui, "factor", &mut factor, 0.001..=1000.0, ""));
+        });
+        assert_eq!(factor, -10.0);
     }
 
     #[test]

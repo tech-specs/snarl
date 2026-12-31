@@ -17,6 +17,7 @@ mod signal;
 mod storage;
 mod table;
 mod viewer;
+mod wave;
 
 use app::SnarlApp;
 
