@@ -189,7 +189,7 @@ fn can_fd_id(levels: &Levels, edges: &[f64], bit: f64, sample_point: f64) -> Opt
 struct Burst {
     /// Recessive-to-dominant edges. The first one is the start of the frame.
     edges: Vec<f64>,
-    /// Start of the error flag, if one ends the burst.
+    /// Start of the error flag, if there is one.
     flag: Option<f64>,
     /// Too little of the bus was seen before, so the start may be missing.
     began_before: bool,
@@ -205,16 +205,19 @@ fn bursts(levels: &Levels, bit: f64, sample_point: f64) -> Vec<Burst> {
             if recessive_from.is_some() {
                 continue; // the end of a pulse that was no start bit
             }
-            if let Some(burst) = bursts.last_mut() {
-                let start = i.checked_sub(1).map(|p| edges[p].at);
-                let pause = i.checked_sub(2).map(|p| edges[p].at);
-                let is_flag = |start: &f64| {
-                    at - start >= ERROR_FLAG * bit
-                        && (burst.edges.len() == 1
-                            || pause.is_none_or(|pause| start - pause < LONGEST_RUN * bit))
-                };
-                // Overwritten by later levels: only the last one counts.
-                burst.flag = start.filter(is_flag);
+            if let (Some(burst), Some(before)) = (bursts.last_mut(), i.checked_sub(1)) {
+                let start = edges[before].at;
+                let first = burst.edges.len() == 1;
+                let is_long = at - start >= ERROR_FLAG * bit;
+                let pause = before.checked_sub(1).map_or(0.0, |p| start - edges[p].at);
+                if first || pause < LONGEST_RUN * bit {
+                    // Keeps the first of several flags. Bits right after one
+                    // mean that it was none.
+                    burst.flag = is_long.then(|| burst.flag.unwrap_or(start));
+                }
+                if first && is_long && start < IDLE * bit {
+                    burst.began_before = true; // a flag, not a frame
+                }
             }
             recessive_from = Some(at);
             continue;
@@ -233,7 +236,6 @@ fn bursts(levels: &Levels, bit: f64, sample_point: f64) -> Vec<Burst> {
         match bursts.last_mut() {
             Some(burst) if !idle => {
                 burst.edges.push(at);
-                burst.flag = None;
             }
             _ if idle || !starts_dominant => bursts.push(Burst {
                 edges: vec![at],
@@ -627,7 +629,12 @@ mod tests {
             // An overload flag only asks for a pause.
             let attempt = single(&format!("{}{flag}", frame.bits));
             assert_eq!((attempt.outcome, attempt.error_flag), (Ok(()), false));
-            // It does not excuse a wrong bit before it, or reject the frame.
+            // Further flags do not hide that a node rejected the frame.
+            for later in ["1110000001", "11111111000000"] {
+                let attempt = single(&format!("{content}101000000{later}11111111"));
+                assert_eq!((attempt.outcome, attempt.error_flag), (Ok(()), true));
+            }
+            // An overload flag does not excuse a wrong bit before it, or reject the frame.
             for end in ["1001111111", "1011011111"] {
                 let attempt = single(&format!("{content}{end}11{flag}"));
                 let expected = (Err(Failure::Format), false);
@@ -673,6 +680,10 @@ mod tests {
             .collect();
         let wave = Bus::default().capture(&levels, 1.0, 1);
         assert_eq!(read_frames(&wave, 500_000).1.len(), 1);
+        // Neither does a flag that ends something before the capture.
+        let bits = format!("11111110000001{IDLE_BUS}{}{PAUSE}", first.bits);
+        let (attempts, _) = read_frames(&Bus::default().bits(&bits, 1.0, 1), 500_000);
+        assert_eq!(attempts.len(), 1);
         // A capture that a frame triggered may start just before it.
         let bits = format!("111{}{PAUSE}{}{PAUSE}", first.bits, second.bits);
         let wave = Bus::default().bits(&bits, 1.0, 1);
