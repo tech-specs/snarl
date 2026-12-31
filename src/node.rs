@@ -16,6 +16,8 @@ use crate::can::log::{self, FrameFilter, FrameLog};
 use crate::can::packing;
 use crate::signal::{Series, Smoothing};
 use crate::table::{series_csv, Table};
+use crate::wave::csv::Capture;
+use crate::wave::{Trace, Waveform};
 
 /// Stable node identity, owned by the application.
 ///
@@ -42,6 +44,7 @@ pub enum Value {
     Frames(Arc<FrameLog>),
     Dbc(Arc<Database>),
     Signal(Arc<Series>),
+    Waveform(Arc<Waveform>),
     // Shown on the node; no port carries these.
     Table(Arc<Table>),
     /// One entry per input, so a signal keeps its color when others come and go.
@@ -89,6 +92,7 @@ impl Value {
             Value::Frames(log) => (log.summary(), false),
             Value::Dbc(database) => (database.summary(), false),
             Value::Signal(series) => (series.summary(), false),
+            Value::Waveform(waveform) => (waveform.summary(), false),
             Value::Table(table) => (table.summary.join("\n"), false),
             Value::Plot(signals) => (
                 format!("{} signals", signals.iter().flatten().count()),
@@ -115,6 +119,7 @@ pub enum PortType {
     Frames,
     Dbc,
     Signal,
+    Waveform,
     /// Input-only: accepts every type.
     Any,
 }
@@ -128,6 +133,7 @@ impl PortType {
             PortType::Frames => "Frames",
             PortType::Dbc => "DBC",
             PortType::Signal => "Signal",
+            PortType::Waveform => "Waveform",
             PortType::Any => "Any",
         }
     }
@@ -188,11 +194,19 @@ pub enum NodeKind {
         fd: bool,
         tolerance_percent: u32,
     },
+    WaveformFile {
+        capture: Capture,
+    },
+    WaveformSlice {
+        trace: Trace,
+        /// From and to in milliseconds of capture time; `None` takes all.
+        range_ms: Option<(f64, f64)>,
+    },
 }
 
 impl NodeKind {
     /// Every kind with its default settings, in library order.
-    pub fn library() -> [(&'static str, Vec<NodeKind>); 2] {
+    pub fn library() -> [(&'static str, Vec<NodeKind>); 3] {
         let text = vec![
             NodeKind::TextInput {
                 value: String::new(),
@@ -234,7 +248,20 @@ impl NodeKind {
                 tolerance_percent: 20,
             },
         ];
-        [("Text and encoding", text), ("CAN bus", can)]
+        let waveforms = vec![
+            NodeKind::WaveformFile {
+                capture: Capture::default(),
+            },
+            NodeKind::WaveformSlice {
+                trace: Trace::default(),
+                range_ms: None,
+            },
+        ];
+        [
+            ("Text and encoding", text),
+            ("CAN bus", can),
+            ("Waveforms", waveforms),
+        ]
     }
 
     pub fn title(&self) -> &'static str {
@@ -255,12 +282,17 @@ impl NodeKind {
             NodeKind::Plot => "Plot",
             NodeKind::BusLoad { .. } => "Bus Load",
             NodeKind::PackingPlanner { .. } => "Packing Planner",
+            NodeKind::WaveformFile { .. } => "Waveform File",
+            NodeKind::WaveformSlice { .. } => "Waveform Slice",
         }
     }
 
     pub fn input_types(&self) -> &'static [PortType] {
         match self {
-            NodeKind::TextInput { .. } | NodeKind::CanLog { .. } | NodeKind::DbcFile { .. } => &[],
+            NodeKind::TextInput { .. }
+            | NodeKind::CanLog { .. }
+            | NodeKind::DbcFile { .. }
+            | NodeKind::WaveformFile { .. } => &[],
             NodeKind::Uppercase | NodeKind::Lowercase | NodeKind::Base64Decode => &[PortType::Text],
             NodeKind::Base64Encode | NodeKind::Utf8Decode | NodeKind::Sha256 => &[PortType::Bytes],
             NodeKind::Preview => &[PortType::Any],
@@ -270,6 +302,7 @@ impl NodeKind {
             | NodeKind::PackingPlanner { .. } => &[PortType::Frames, PortType::Dbc],
             NodeKind::SmoothSignal { .. } => &[PortType::Signal],
             NodeKind::Plot => &[PortType::Signal; 4],
+            NodeKind::WaveformSlice { .. } => &[PortType::Waveform],
         }
     }
 
@@ -289,6 +322,9 @@ impl NodeKind {
             NodeKind::CanLog { path } | NodeKind::DbcFile { path }
                 if path.as_os_str().is_empty() =>
             {
+                Some("choose a file")
+            }
+            NodeKind::WaveformFile { capture } if capture.path.as_os_str().is_empty() => {
                 Some("choose a file")
             }
             NodeKind::DecodeSignal { message, .. } if message.is_empty() => {
@@ -311,7 +347,10 @@ impl NodeKind {
             NodeKind::Sha256 => &[PortType::Hash],
             NodeKind::CanLog { .. } | NodeKind::FilterFrames { .. } => &[PortType::Frames],
             NodeKind::DbcFile { .. } => &[PortType::Dbc],
-            NodeKind::DecodeSignal { .. } | NodeKind::SmoothSignal { .. } => &[PortType::Signal],
+            NodeKind::DecodeSignal { .. }
+            | NodeKind::SmoothSignal { .. }
+            | NodeKind::WaveformSlice { .. } => &[PortType::Signal],
+            NodeKind::WaveformFile { .. } => &[PortType::Waveform],
             NodeKind::Preview
             | NodeKind::Plot
             | NodeKind::BusLoad { .. }
@@ -385,6 +424,20 @@ impl NodeKind {
                 *fd,
                 *tolerance_percent,
             )?)),
+            NodeKind::WaveformFile { capture } => {
+                let first = read_file(&capture.path)?;
+                let second = match capture.second_path.as_os_str().is_empty() {
+                    true => None,
+                    false => Some(read_file(&capture.second_path)?),
+                };
+                Value::Waveform(Arc::new(capture.parse(&first, second.as_deref())?))
+            }
+            NodeKind::WaveformSlice { trace, range_ms } => match input(0) {
+                Some(Value::Waveform(waveform)) => {
+                    Value::Signal(Arc::new(waveform.slice(*trace, *range_ms)?))
+                }
+                _ => return Err("expected a waveform".to_owned()),
+            },
         })
     }
 }

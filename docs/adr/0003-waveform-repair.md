@@ -1,6 +1,6 @@
 # ADR-0003: Waveform repair for CAN, LIN and RS-485
 
-**Status:** Proposed, waiting for approval. Nothing here is built.
+**Status:** Accepted. Step 1 of the [build order](#build-order) is built.
 **Date:** 2026-12-28, LIN and RS-485 added 2026-12-30
 
 ## Summary
@@ -46,8 +46,11 @@ enter decoded signals or bus load.
 
 ### LIN and RS-485
 
-Neither bus has an error flag, so a damaged frame stays in the capture at full
-length. LIN also does not resend a damaged frame by itself. A repair there can
+Neither bus has an error flag that overwrites a frame, so damaged frames mostly
+stay in the capture at full length. There are exceptions on LIN: a node that
+notices its own answer is disturbed may stop sending, and a damaged header may
+get no answer at all. Such frames are reported as cut off. LIN also does not
+resend a damaged frame by itself. A repair there can
 bring back data that is otherwise lost, not only a duplicate. A Modbus master
 usually asks again when an answer is damaged, so duplicates are likely.
 
@@ -73,7 +76,8 @@ names and units. Three layouts have to work:
 - **Sample number instead of time**, with start and step in the header, as some
   Rigol scopes write. This layout is from memory and needs a real file to check.
 
-The user picks the columns; the reader only suggests them. A file is rejected
+The reader suggests the columns and the user can change them. Units in the header,
+such as mV or ms, are applied. A file is rejected
 with a clear message if samples are missing, not finite or not evenly spaced, or
 if two files do not line up.
 
@@ -118,7 +122,7 @@ the frame format and which bit rates are shown:
 pub enum Interface {
     ClassicCan { bit_rate: u32 },
     CanFd { arbitration: u32, data: u32 },
-    Lin { bit_rate: u32, checksum: LinChecksum },
+    Lin { bit_rate: u32, classic_checksum_ids: Vec<u8> },
     ModbusRtu { bit_rate: u32, parity: Parity },
     SerialBytes { bit_rate: u32, parity: Parity },
 }
@@ -140,10 +144,12 @@ up to 8 data bytes and a checksum.
 - **Length:** a frame does not contain its data length. It is read from where the
   bytes stop, and compared with intact frames of the same ID.
 - **Checksum:** "enhanced" covers the ID and is the default; "classic" covers only
-  the data. The user chooses. Trying both would double the chance of a false
-  match. IDs 60 and 61 always use classic.
-- **Sender:** the master sends the header and another node may send the answer.
-  Training uses only the answer.
+  the data. One bus can use both, because older nodes only know classic. The user
+  lists the IDs that use classic; 60 and 61 always do. Trying both would double
+  the chance of a false match.
+- **Sender:** the master sends the header and another node may send the answer. The
+  header is read with an equalizer trained on all headers, the answer with one
+  trained on the answers for that ID.
 
 ### RS-485 and Modbus RTU
 
@@ -169,18 +175,18 @@ pause of 3.5 characters around it.
 ```rust
 /// Evenly sampled voltages. All values are finite.
 pub struct Waveform {
-    pub name: String,
     pub start_s: f64,
     pub step_s: f64,
-    volts: Volts,
+    wires: Wires,
+    pub columns: [Vec<String>; 2], // names in the files, to choose from
 }
 
-/// `Pair` slices have the same length.
-enum Volts {
+/// `Pair` channels have the same length. A channel is a name and `Arc<[f32]>`.
+enum Wires {
     /// CANH and CANL, or the two RS-485 wires.
-    Pair { high: Arc<[f32]>, low: Arc<[f32]> },
+    Pair(Channel, Channel),
     /// One wire, such as LIN, or a difference measured by the probe.
-    Single(Arc<[f32]>),
+    Single(Channel),
 }
 ```
 
@@ -399,7 +405,7 @@ replace the equalizer in step 6 without changing nodes or files.
 ## Size and speed
 
 One second at 10 MS/s with two channels is about 290 MB of CSV and 80 MB in
-memory. A quick test in Rust read such a file in 0.9 s, from memory. Applying 31
+memory. Reading and checking such a file, already in memory, takes 1.9 s. Applying 31
 weights to every bit in it took 13 ms, so reading the file is the main cost.
 
 Evaluation stays on the UI thread for now, with a limit of 10 million samples
@@ -469,7 +475,7 @@ file format.
 
 Each step is a separate pull request and useful by itself:
 
-1. Waveform File and Waveform Slice: load a capture and look at it.
+1. Waveform File and Waveform Slice: load a capture and look at it. **Built.**
 2. Repair Frames with repair off, Checked Frames and Repair Report: decode a
    capture and see what is damaged and why. The interface dropdown and custom
    bit rates arrive here, with classic CAN.
@@ -486,10 +492,23 @@ Step 2 or 3 on a real capture also shows how many damaged frames are cut off. If
 nearly all are, step 4 is not worth building for CAN. The equalizer would then
 arrive with step 5, where damaged frames are not cut off.
 
+## Not tried on real equipment
+
+No hardware is available for now, so building continues on synthetic data. To
+check when a scope or a bus is at hand:
+
+- CSV files from real scopes. The layouts in the tests are written from vendor
+  documentation, or from memory for Rigol and PicoScope. Tektronix files, which
+  put text and numbers in the same rows, may lose their first samples.
+- Whether real time columns are precise enough. Times rounded to more than half a
+  sample are refused.
+- Probe factors and wires that are swapped or inverted.
+- Loading a real capture of several million samples.
+
 ## Open questions
 
-1. **Is a real capture available, and from which scope?** It decides which CSV
-   layout to test first. Without one, all results stay synthetic.
+1. **From which scope will real captures come?** None is available yet. It decides
+   which CSV layout to check first.
 2. **Which protocol runs on the RS-485 bus?** This design assumes Modbus RTU. For
    another one, its frame format and check are needed; without a check, only
    plain bytes are possible.

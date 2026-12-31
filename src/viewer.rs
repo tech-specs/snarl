@@ -81,7 +81,8 @@ impl SnarlViewer<NodeInstance> for ConverterViewer<'_> {
             .collect();
         ui.vertical(|ui| {
             let mut edited = kind.clone();
-            let response = body::settings(ui, &mut edited, &values);
+            let own = self.results.get(key).and_then(|r| r.as_ref().ok());
+            let response = body::settings(ui, &mut edited, &values, own);
             if response.changed {
                 self.commands.push(Command::Configure {
                     key: *key,
@@ -153,6 +154,7 @@ fn color_for_type(ty: PortType) -> Color32 {
         PortType::Frames => Color32::from_rgb(110, 210, 120),
         PortType::Dbc => Color32::from_rgb(240, 210, 90),
         PortType::Signal => Color32::from_rgb(240, 120, 150),
+        PortType::Waveform => Color32::from_rgb(90, 210, 220),
         PortType::Any => Color32::GRAY,
     }
 }
