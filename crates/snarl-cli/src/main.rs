@@ -300,6 +300,9 @@ mod tests {
         assert!(text.contains("Third-party licenses for Snarl"));
         assert!(text.contains("zip "));
         assert!(text.contains("MIT License"));
+        assert!(text.contains("Emil Ernerfeldt"), "egui author from crate metadata");
+        assert!(text.contains("Named notices from NOTICE"));
+        assert!(text.contains("egui-snarl"));
     }
 
     #[test]

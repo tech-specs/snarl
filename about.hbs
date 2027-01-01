@@ -8,6 +8,12 @@ binary, generated from Cargo.lock with cargo-about.
 Bundled UI fonts (via egui / epaint_default_fonts) also ship their own texts
 under docs/licenses/fonts/.
 
+Some crates.io packages (workspace members such as egui, accesskit, objc2,
+and windows-rs) do not include a LICENSE file. cargo-about then emits the
+SPDX MIT template, whose copyright line is a placeholder. Those crates are
+listed with authors from crate metadata. Named notices for Snarl's direct
+dependencies are also in NOTICE, which is appended at the end of this file.
+
 This file is not legal advice. Review upstream license files if you
 redistribute.
 
@@ -22,7 +28,7 @@ License texts
 {{#each licenses}}
 {{{name}}}
 {{#each used_by}}
-- {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+- {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}{{#if crate.authors}} — {{#each crate.authors}}{{{this}}}{{#unless @last}}; {{/unless}}{{/each}}{{/if}}
 {{/each}}
 
 {{{text}}}
