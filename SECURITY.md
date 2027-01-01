@@ -17,8 +17,8 @@ Please include:
 - What you did, what you expected, and what happened
 - A small file that shows the problem, if you have one that is safe to share
 
-You should hear back through the GitHub advisory. Fixes for a confirmed issue
-land in a tagged release when they are ready.
+Keep the report on the GitHub advisory. This policy does not promise a
+response time.
 
 ## Supported versions
 
