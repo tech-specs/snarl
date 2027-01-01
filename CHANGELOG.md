@@ -30,6 +30,8 @@ Public beta. Files only: Snarl never transmits on a bus.
 - Version is `0.2.0-beta`. Save format current version is 5.
 - Unsigned beta builds. Install notes cover Windows SmartScreen, macOS
   right-click Open, and Linux `chmod +x`.
+- sigrok `.sr` ZIP reader uses `zip` 9.10.1 (`deflate-flate2`) instead of
+  2.6.1, with local/central header consistency checks on untrusted archives.
 
 ### Known limits
 

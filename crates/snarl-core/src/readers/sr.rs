@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
+use zip::read::ZipReadOptions;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
@@ -27,6 +28,9 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Waveform, String> {
         return Err(format!("{name} is not a ZIP/.sr archive"));
     }
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!(".sr zip: {e}"))?;
+    archive
+        .validate_header_consistency()
+        .map_err(|e| format!(".sr zip headers: {e}"))?;
     if archive.len() > MAX_ENTRIES {
         return Err(format!(
             "the archive has {} entries; at most {MAX_ENTRIES} are allowed",
@@ -36,12 +40,21 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Waveform, String> {
 
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut total = 0u64;
+    let options = ZipReadOptions::new().enforce_header_consistency(true);
     for i in 0..archive.len() {
-        let mut file = archive.by_index(i).map_err(|e| format!(".sr zip: {e}"))?;
+        let mut file = archive
+            .by_index_with_options(i, options.clone())
+            .map_err(|e| format!(".sr zip: {e}"))?;
         if file.is_symlink() {
             return Err("the archive contains a symlink, which is refused".to_owned());
         }
-        let name = file.name().replace('\\', "/");
+        if file.enclosed_name().is_none() {
+            return Err("refusing archive path that is not enclosed".to_owned());
+        }
+        let name = file
+            .name()
+            .map_err(|e| format!(".sr zip: {e}"))?
+            .replace('\\', "/");
         if name.starts_with('/') || name.contains("..") {
             return Err(format!("refusing archive path {name}"));
         }
@@ -291,8 +304,33 @@ mod tests {
     }
 
     #[test]
+    fn inconsistent_local_and_central_headers_are_refused() {
+        let mut good = archive(&[("metadata", b"[device 1]\nsamplerate=1 Hz\nanalog1=CH1\n")]);
+        // Local file header name sits 30 bytes after the PK\x03\x04 signature.
+        // Flip one byte so it disagrees with the central directory.
+        let lfh_name = 30;
+        if good.len() > lfh_name {
+            good[lfh_name] ^= 0x01;
+        }
+        let error = read("cloak.sr", &good).unwrap_err();
+        assert!(
+            error.contains("headers") || error.contains("zip"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn synthetic_demo_opens() {
         let wave = read("demo.sr", &synthetic_demo()).unwrap();
+        assert!(wave.samples() >= 2);
+    }
+
+    #[test]
+    fn bundled_demo_sr_opens() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/sigrok-demo/demo.sr");
+        let bytes = std::fs::read(&path).expect("examples/sigrok-demo/demo.sr");
+        let wave = read("demo.sr", &bytes).unwrap();
         assert!(wave.samples() >= 2);
     }
 
