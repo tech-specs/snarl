@@ -2,12 +2,13 @@
 
 ## Reporting a vulnerability
 
-Report security issues with **GitHub private vulnerability reporting**:
+Report security issues with **GitHub private vulnerability reporting**.
+The repository owner turns that on in GitHub (Settings → Code security).
+There is no personal email or phone number for reports.
 
 https://github.com/tech-specs/snarl/security/advisories/new
 
 Do not open a public issue, pull request, or discussion for a vulnerability.
-This project does not use a personal email or phone number for security reports.
 
 Please include:
 
