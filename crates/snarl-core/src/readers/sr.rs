@@ -266,6 +266,7 @@ fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
     archive_with(files, zip::CompressionMethod::Stored)
 }
 
+#[cfg(test)]
 fn archive_deflated(files: &[(&str, &[u8])]) -> Vec<u8> {
     archive_with(files, zip::CompressionMethod::Deflated)
 }
