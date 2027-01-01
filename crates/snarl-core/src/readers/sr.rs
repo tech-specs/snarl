@@ -263,11 +263,18 @@ pub fn synthetic_demo() -> Vec<u8> {
 }
 
 fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    archive_with(files, zip::CompressionMethod::Stored)
+}
+
+fn archive_deflated(files: &[(&str, &[u8])]) -> Vec<u8> {
+    archive_with(files, zip::CompressionMethod::Deflated)
+}
+
+fn archive_with(files: &[(&str, &[u8])], method: zip::CompressionMethod) -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = ZipWriter::new(&mut cursor);
-        let options =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let options = SimpleFileOptions::default().compression_method(method);
         for (name, data) in files {
             zip.start_file(*name, options).unwrap();
             zip.write_all(data).unwrap();
@@ -332,6 +339,73 @@ mod tests {
         let bytes = std::fs::read(&path).expect("examples/sigrok-demo/demo.sr");
         let wave = read("demo.sr", &bytes).unwrap();
         assert!(wave.samples() >= 2);
+    }
+
+    #[test]
+    fn zip_limits_match_the_documented_caps() {
+        assert_eq!(MAX_ENTRIES, 256);
+        assert_eq!(MAX_UNCOMPRESSED, 64 << 20);
+        assert_eq!(MAX_RATIO, 100);
+        assert_eq!(MAX_ENTRY_BYTES, 32 << 20);
+    }
+
+    #[test]
+    fn entry_count_limit_is_256() {
+        let mut samples = Vec::new();
+        for v in [0.0f32, 1.0] {
+            samples.extend_from_slice(&v.to_le_bytes());
+        }
+        let names: Vec<String> = (0..254).map(|i| format!("pad-{i}")).collect();
+        let mut files: Vec<(&str, &[u8])> = vec![
+            ("metadata", b"[device 1]\nsamplerate=1 Hz\nanalog1=CH1\n"),
+            ("analog-1-1-1", samples.as_slice()),
+        ];
+        for name in &names {
+            files.push((name.as_str(), b"x".as_slice()));
+        }
+        assert_eq!(files.len(), MAX_ENTRIES);
+        let wave = read("max.sr", &archive(&files)).unwrap();
+        assert!(wave.samples() >= 2);
+    }
+
+    #[test]
+    fn more_than_256_entries_are_refused() {
+        let names: Vec<String> = (0..(MAX_ENTRIES + 1)).map(|i| format!("e-{i}")).collect();
+        let files: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), b"x".as_slice()))
+            .collect();
+        let error = read("too-many.sr", &archive(&files)).unwrap_err();
+        assert!(error.contains("256"), "{error}");
+    }
+
+    #[test]
+    fn entry_over_32_mib_is_refused() {
+        let big = vec![0u8; (MAX_ENTRY_BYTES as usize) + 1];
+        let error = read("big.sr", &archive(&[("blob", big.as_slice())])).unwrap_err();
+        assert!(error.contains("larger than the limit"), "{error}");
+    }
+
+    #[test]
+    fn total_over_64_mib_is_refused() {
+        let chunk = vec![0u8; 22 << 20];
+        let error = read(
+            "huge.sr",
+            &archive(&[
+                ("a", chunk.as_slice()),
+                ("b", chunk.as_slice()),
+                ("c", chunk.as_slice()),
+            ]),
+        )
+        .unwrap_err();
+        assert!(error.contains("64 MiB"), "{error}");
+    }
+
+    #[test]
+    fn compression_ratio_over_100_is_refused() {
+        let zeros = vec![0u8; 200_000];
+        let error = read("bomb.sr", &archive_deflated(&[("blob", zeros.as_slice())])).unwrap_err();
+        assert!(error.contains("compresses too well"), "{error}");
     }
 
     #[test]
