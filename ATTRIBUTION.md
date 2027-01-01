@@ -83,7 +83,11 @@ If you redistribute Snarl or a derivative work, please:
 1. Preserve this `ATTRIBUTION.md` file (or an equivalent notice).
 2. Include the copyright notices and license texts of Snarl and its dependencies.
 3. Give credit to the projects listed above when you publicly describe what your software is built on.
-4. Ship `NOTICE` and the font license texts with binary releases.
+4. Ship `NOTICE`, `THIRD-PARTY-LICENSES`, and the font license texts with binary releases.
+
+`THIRD-PARTY-LICENSES` is generated from `Cargo.lock` by
+`scripts/gen-third-party-licenses.sh` (cargo-about). Regenerate it when
+dependencies change.
 
 ## Open source commitment
 

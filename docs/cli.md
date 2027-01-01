@@ -10,6 +10,7 @@ The `snarl` binary with no arguments opens the GUI.
 | `snarl decode FILE --protocol can\|uart [--bitrate N] [--report PATH]` | Headless decode |
 | `snarl validate GRAPH` | Load and type-check the graph file |
 | `snarl licenses` | Print NOTICE and ATTRIBUTION.md |
+| (release archive) | `THIRD-PARTY-LICENSES` is the full crate license texts |
 
 Exit codes: 0 ok, 1 usage, 2 invalid input, 3 evaluation error, 4 limit exceeded.
 

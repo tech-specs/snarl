@@ -52,4 +52,4 @@ three OSes is UNVERIFIED in this beta.
 ## About
 
 **About and licenses** shows `NOTICE`. `snarl licenses` prints the same from
-the CLI.
+the CLI. Release archives also include `THIRD-PARTY-LICENSES`.

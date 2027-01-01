@@ -19,7 +19,8 @@ All graph changes go through one document layer: [ADR-0001](docs/adr/0001-graph-
 
 ## Install in five minutes
 
-Archives from a tagged release include the binary, examples, licenses and `SHA256SUMS`.
+Archives from a tagged release include the binary, examples, licenses
+(`THIRD-PARTY-LICENSES` among them) and `SHA256SUMS`.
 This repository does not publish a tag by itself.
 
 **Windows (unsigned):** extract the zip, check the SHA-256, run `snarl.exe`.
@@ -82,6 +83,7 @@ Paths inside those graphs are relative to the graph folder.
 ## License
 
 MIT OR Apache-2.0. See `LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`.
+Crate license texts for the `snarl` binary are in `THIRD-PARTY-LICENSES`.
 In-house sample data is CC0-1.0.
 
 Decision D-370: the dual license stays; beta builds ship unsigned with the

@@ -1,0 +1,30 @@
+Third-party licenses for Snarl
+==============================
+
+Snarl itself is MIT OR Apache-2.0. See LICENSE, LICENSE-MIT, LICENSE-APACHE,
+and NOTICE. This file is the license texts of crates linked into the `snarl`
+binary, generated from Cargo.lock with cargo-about.
+
+Bundled UI fonts (via egui / epaint_default_fonts) also ship their own texts
+under docs/licenses/fonts/.
+
+This file is not legal advice. Review upstream license files if you
+redistribute.
+
+Overview
+--------
+{{#each overview}}
+- {{{name}}} ({{count}})
+{{/each}}
+
+License texts
+-------------
+{{#each licenses}}
+{{{name}}}
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

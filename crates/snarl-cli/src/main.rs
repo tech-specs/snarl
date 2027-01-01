@@ -295,6 +295,14 @@ mod tests {
     }
 
     #[test]
+    fn third_party_licenses_file_is_present() {
+        let text = std::fs::read_to_string(root().join("THIRD-PARTY-LICENSES")).unwrap();
+        assert!(text.contains("Third-party licenses for Snarl"));
+        assert!(text.contains("zip "));
+        assert!(text.contains("MIT License"));
+    }
+
+    #[test]
     fn missing_input_is_an_eval_failure() {
         let dir = std::env::temp_dir().join(format!("snarl-eval-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
