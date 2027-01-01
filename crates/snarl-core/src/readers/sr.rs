@@ -74,8 +74,19 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Waveform, String> {
             continue;
         }
         let mut data = Vec::new();
-        file.read_to_end(&mut data)
+        file.by_ref()
+            .take(MAX_ENTRY_BYTES.saturating_add(1))
+            .read_to_end(&mut data)
             .map_err(|e| format!(".sr zip read: {e}"))?;
+        let read = data.len() as u64;
+        if read > MAX_ENTRY_BYTES {
+            return Err(format!("archive entry {name} is larger than the limit"));
+        }
+        if read != uncompressed {
+            return Err(format!(
+                "archive entry {name} size does not match the header"
+            ));
+        }
         files.insert(name, data);
     }
 
@@ -407,6 +418,38 @@ mod tests {
         let zeros = vec![0u8; 200_000];
         let error = read("bomb.sr", &archive_deflated(&[("blob", zeros.as_slice())])).unwrap_err();
         assert!(error.contains("compresses too well"), "{error}");
+    }
+
+    #[test]
+    fn lying_uncompressed_size_is_refused() {
+        let payload = vec![0u8; 64];
+        let mut bytes = archive(&[("blob", payload.as_slice())]);
+        set_declared_uncompressed_size(&mut bytes, 8);
+        let error = read("lie.sr", &bytes).unwrap_err();
+        assert!(
+            error.contains("does not match the header")
+                || error.contains("larger than the limit")
+                || error.contains("declared uncompressed size"),
+            "{error}"
+        );
+    }
+
+    fn set_declared_uncompressed_size(zip: &mut [u8], size: u32) {
+        let le = size.to_le_bytes();
+        let mut i = 0;
+        while i + 26 <= zip.len() {
+            if &zip[i..i + 4] == b"PK\x03\x04" {
+                zip[i + 22..i + 26].copy_from_slice(&le);
+                i += 30;
+                continue;
+            }
+            if i + 28 <= zip.len() && &zip[i..i + 4] == b"PK\x01\x02" {
+                zip[i + 24..i + 28].copy_from_slice(&le);
+                i += 46;
+                continue;
+            }
+            i += 1;
+        }
     }
 
     #[test]
