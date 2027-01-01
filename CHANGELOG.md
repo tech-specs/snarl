@@ -29,6 +29,8 @@ Public beta. Files only: Snarl never transmits on a bus.
 - `SECURITY.md`: GitHub private vulnerability reporting, macOS Apple Silicon
   install notes, and how to withdraw this first beta (delete the release
   and the tag).
+- Graph format fixtures for RON versions 1 through 5, plus a CLI test that
+  every bundled `examples/**/*.ron` opens.
 
 ### Changed
 

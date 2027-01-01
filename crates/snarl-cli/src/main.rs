@@ -309,6 +309,30 @@ mod tests {
     }
 
     #[test]
+    fn every_example_ron_opens_through_the_cli() {
+        let mut graphs = Vec::new();
+        fn collect(dir: &Path, graphs: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    collect(&path, graphs);
+                } else if path.extension().and_then(|ext| ext.to_str()) == Some("ron") {
+                    graphs.push(path);
+                }
+            }
+        }
+        collect(&root().join("examples"), &mut graphs);
+        graphs.sort();
+        assert!(
+            !graphs.is_empty(),
+            "expected bundled example graphs under examples/"
+        );
+        for path in graphs {
+            assert_eq!(validate(&path), EXIT_OK, "{}", path.display());
+        }
+    }
+
+    #[test]
     fn missing_input_is_an_eval_failure() {
         let dir = std::env::temp_dir().join(format!("snarl-eval-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

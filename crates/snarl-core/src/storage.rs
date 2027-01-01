@@ -250,6 +250,22 @@ mod tests {
     }
 
     #[test]
+    fn each_format_version_fixture_loads() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for version in OLDEST_VERSION..=VERSION {
+            let path = dir.join(format!("graph-v{version}.ron"));
+            let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            let header: Header = ron::from_str(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            assert_eq!(header.version, version, "{path:?}");
+            let doc = load(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            assert!(
+                !doc.nodes().is_empty(),
+                "fixture {path:?} must contain at least one node"
+            );
+        }
+    }
+
+    #[test]
     fn saves_over_existing_file_without_leftovers() {
         let dir = std::env::temp_dir().join(format!("snarl-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
