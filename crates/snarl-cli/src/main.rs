@@ -295,6 +295,20 @@ mod tests {
     }
 
     #[test]
+    fn third_party_licenses_file_is_present() {
+        let text = std::fs::read_to_string(root().join("THIRD-PARTY-LICENSES")).unwrap();
+        assert!(text.contains("Third-party licenses for Snarl"));
+        assert!(text.contains("zip "));
+        assert!(text.contains("MIT License"));
+        assert!(
+            text.contains("Emil Ernerfeldt"),
+            "egui author from crate metadata"
+        );
+        assert!(text.contains("Named notices from NOTICE"));
+        assert!(text.contains("egui-snarl"));
+    }
+
+    #[test]
     fn missing_input_is_an_eval_failure() {
         let dir = std::env::temp_dir().join(format!("snarl-eval-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

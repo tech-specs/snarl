@@ -24,6 +24,8 @@ Public beta. Files only: Snarl never transmits on a bus.
   release workflow (no tag is created by this change).
 - Bundled examples: text, CAN, waveform, BLF, sigrok, damaged, UART, and
   vendor-shaped CSV fixtures (Rigol, Siglent, Keysight, Saleae).
+- `THIRD-PARTY-LICENSES`: crate license texts for the `snarl` binary.
+  Regenerate with `scripts/gen-third-party-licenses.sh`.
 
 ### Changed
 
