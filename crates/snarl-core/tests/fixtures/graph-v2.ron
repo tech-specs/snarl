@@ -1,0 +1,11 @@
+(
+    version: 2,
+    nodes: [
+        (key: (0), kind: CanLog(path: "demo.log"), pos: (0.0, 0.0), open: true),
+        (key: (1), kind: DbcFile(path: "demo.dbc"), pos: (0.0, 160.0), open: true),
+        (key: (2), kind: FilterFrames(ids: "", channel: ""), pos: (320.0, 0.0), open: true),
+    ],
+    wires: [
+        (from: (0), output: 0, to: (2), input: 0),
+    ],
+)
