@@ -26,6 +26,9 @@ Public beta. Files only: Snarl never transmits on a bus.
   vendor-shaped CSV fixtures (Rigol, Siglent, Keysight, Saleae).
 - `THIRD-PARTY-LICENSES`: crate license texts for the `snarl` binary.
   Regenerate with `scripts/gen-third-party-licenses.sh`.
+- `SECURITY.md`: GitHub private vulnerability reporting, macOS Apple Silicon
+  install notes, and how to withdraw this first beta (delete the release
+  and the tag).
 
 ### Changed
 

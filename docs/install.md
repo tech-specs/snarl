@@ -12,7 +12,7 @@ Snarl 0.2.0-beta ships **unsigned**. That is intentional (D-370). Check
 5. If **Windows protected your PC** appears, click **More info**, then
    **Run anyway**. The binary is unsigned in this beta.
 
-## macOS
+## macOS (Apple Silicon only)
 
 1. Download `snarl-macos-aarch64.tar.gz` (Apple Silicon) and `SHA256SUMS`.
 2. `shasum -a 256 -c SHA256SUMS`.
@@ -45,3 +45,11 @@ cargo run --locked
 ```
 
 Needs Rust 1.95, matching `rust-toolchain.toml`.
+
+## Security reports and rollback
+
+Vulnerabilities: GitHub private reporting, [SECURITY.md](../SECURITY.md).
+Do not open a public issue.
+
+This is the first public release. To withdraw `v0.2.0-beta`, delete the
+GitHub release and then the `v0.2.0-beta` tag. That does not rewrite `main`.

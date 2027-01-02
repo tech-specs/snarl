@@ -2,8 +2,9 @@
 
 ## SmartScreen, Gatekeeper, or "permission denied"
 
-Beta builds are unsigned (D-370). Windows: More info > Run anyway. macOS:
-right-click Open. Linux: `chmod +x snarl`.
+Beta builds are unsigned (D-370). Windows: More info > Run anyway. macOS
+(Apple Silicon only): right-click Open. Linux: `chmod +x snarl`. Intel Macs
+are UNVERIFIED. Security reports: [SECURITY.md](../SECURITY.md).
 
 ## File dialogs do nothing on Linux
 

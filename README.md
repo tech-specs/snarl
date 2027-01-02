@@ -26,8 +26,9 @@ This repository does not publish a tag by itself.
 **Windows (unsigned):** extract the zip, check the SHA-256, run `snarl.exe`.
 If SmartScreen appears, choose **More info**, then **Run anyway**.
 
-**macOS (unsigned):** extract the archive, right-click `snarl`, choose **Open**,
-confirm. Gatekeeper otherwise blocks an unsigned app.
+**macOS (unsigned, Apple Silicon only):** extract the archive, right-click
+`snarl`, choose **Open**, confirm. Gatekeeper otherwise blocks an unsigned app.
+Intel Macs are UNVERIFIED; build from source.
 
 **Linux:** `chmod +x snarl` (or `chmod +x Snarl-x86_64.AppImage` if you received
 an AppImage), then `./snarl`. File dialogs need an XDG desktop portal or `zenity`.
@@ -79,12 +80,16 @@ Paths inside those graphs are relative to the graph folder.
 - [Troubleshooting](docs/troubleshooting.md)
 - [Changelog](CHANGELOG.md)
 - [Attribution](ATTRIBUTION.md)
+- [Security](SECURITY.md)
 
 ## License
 
 MIT OR Apache-2.0. See `LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`.
 Crate license texts for the `snarl` binary are in `THIRD-PARTY-LICENSES`.
 In-house sample data is CC0-1.0.
+
+Report vulnerabilities with GitHub private reporting, not a public issue:
+[SECURITY.md](SECURITY.md).
 
 Decision D-370: the dual license stays; beta builds ship unsigned with the
 install steps above.
