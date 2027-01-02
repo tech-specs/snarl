@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
+use zip::read::ZipReadOptions;
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
@@ -27,6 +28,9 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Waveform, String> {
         return Err(format!("{name} is not a ZIP/.sr archive"));
     }
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!(".sr zip: {e}"))?;
+    archive
+        .validate_header_consistency()
+        .map_err(|e| format!(".sr zip headers: {e}"))?;
     if archive.len() > MAX_ENTRIES {
         return Err(format!(
             "the archive has {} entries; at most {MAX_ENTRIES} are allowed",
@@ -36,12 +40,21 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Waveform, String> {
 
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut total = 0u64;
+    let options = ZipReadOptions::new().enforce_header_consistency(true);
     for i in 0..archive.len() {
-        let mut file = archive.by_index(i).map_err(|e| format!(".sr zip: {e}"))?;
+        let mut file = archive
+            .by_index_with_options(i, options.clone())
+            .map_err(|e| format!(".sr zip: {e}"))?;
         if file.is_symlink() {
             return Err("the archive contains a symlink, which is refused".to_owned());
         }
-        let name = file.name().replace('\\', "/");
+        if file.enclosed_name().is_none() {
+            return Err("refusing archive path that is not enclosed".to_owned());
+        }
+        let name = file
+            .name()
+            .map_err(|e| format!(".sr zip: {e}"))?
+            .replace('\\', "/");
         if name.starts_with('/') || name.contains("..") {
             return Err(format!("refusing archive path {name}"));
         }
@@ -61,8 +74,19 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Waveform, String> {
             continue;
         }
         let mut data = Vec::new();
-        file.read_to_end(&mut data)
+        file.by_ref()
+            .take(MAX_ENTRY_BYTES.saturating_add(1))
+            .read_to_end(&mut data)
             .map_err(|e| format!(".sr zip read: {e}"))?;
+        let read = data.len() as u64;
+        if read > MAX_ENTRY_BYTES {
+            return Err(format!("archive entry {name} is larger than the limit"));
+        }
+        if read != uncompressed {
+            return Err(format!(
+                "archive entry {name} size does not match the header"
+            ));
+        }
         files.insert(name, data);
     }
 
@@ -250,11 +274,19 @@ pub fn synthetic_demo() -> Vec<u8> {
 }
 
 fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    archive_with(files, zip::CompressionMethod::Stored)
+}
+
+#[cfg(test)]
+fn archive_deflated(files: &[(&str, &[u8])]) -> Vec<u8> {
+    archive_with(files, zip::CompressionMethod::Deflated)
+}
+
+fn archive_with(files: &[(&str, &[u8])], method: zip::CompressionMethod) -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = ZipWriter::new(&mut cursor);
-        let options =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let options = SimpleFileOptions::default().compression_method(method);
         for (name, data) in files {
             zip.start_file(*name, options).unwrap();
             zip.write_all(data).unwrap();
@@ -291,9 +323,133 @@ mod tests {
     }
 
     #[test]
+    fn inconsistent_local_and_central_headers_are_refused() {
+        let mut good = archive(&[("metadata", b"[device 1]\nsamplerate=1 Hz\nanalog1=CH1\n")]);
+        // Local file header name sits 30 bytes after the PK\x03\x04 signature.
+        // Flip one byte so it disagrees with the central directory.
+        let lfh_name = 30;
+        if good.len() > lfh_name {
+            good[lfh_name] ^= 0x01;
+        }
+        let error = read("cloak.sr", &good).unwrap_err();
+        assert!(
+            error.contains("headers") || error.contains("zip"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn synthetic_demo_opens() {
         let wave = read("demo.sr", &synthetic_demo()).unwrap();
         assert!(wave.samples() >= 2);
+    }
+
+    #[test]
+    fn bundled_demo_sr_opens() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/sigrok-demo/demo.sr");
+        let bytes = std::fs::read(&path).expect("examples/sigrok-demo/demo.sr");
+        let wave = read("demo.sr", &bytes).unwrap();
+        assert!(wave.samples() >= 2);
+    }
+
+    #[test]
+    fn zip_limits_match_the_documented_caps() {
+        assert_eq!(MAX_ENTRIES, 256);
+        assert_eq!(MAX_UNCOMPRESSED, 64 << 20);
+        assert_eq!(MAX_RATIO, 100);
+        assert_eq!(MAX_ENTRY_BYTES, 32 << 20);
+    }
+
+    #[test]
+    fn entry_count_limit_is_256() {
+        let mut samples = Vec::new();
+        for v in [0.0f32, 1.0] {
+            samples.extend_from_slice(&v.to_le_bytes());
+        }
+        let names: Vec<String> = (0..254).map(|i| format!("pad-{i}")).collect();
+        let mut files: Vec<(&str, &[u8])> = vec![
+            ("metadata", b"[device 1]\nsamplerate=1 Hz\nanalog1=CH1\n"),
+            ("analog-1-1-1", samples.as_slice()),
+        ];
+        for name in &names {
+            files.push((name.as_str(), b"x".as_slice()));
+        }
+        assert_eq!(files.len(), MAX_ENTRIES);
+        let wave = read("max.sr", &archive(&files)).unwrap();
+        assert!(wave.samples() >= 2);
+    }
+
+    #[test]
+    fn more_than_256_entries_are_refused() {
+        let names: Vec<String> = (0..(MAX_ENTRIES + 1)).map(|i| format!("e-{i}")).collect();
+        let files: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), b"x".as_slice()))
+            .collect();
+        let error = read("too-many.sr", &archive(&files)).unwrap_err();
+        assert!(error.contains("256"), "{error}");
+    }
+
+    #[test]
+    fn entry_over_32_mib_is_refused() {
+        let big = vec![0u8; (MAX_ENTRY_BYTES as usize) + 1];
+        let error = read("big.sr", &archive(&[("blob", big.as_slice())])).unwrap_err();
+        assert!(error.contains("larger than the limit"), "{error}");
+    }
+
+    #[test]
+    fn total_over_64_mib_is_refused() {
+        let chunk = vec![0u8; 22 << 20];
+        let error = read(
+            "huge.sr",
+            &archive(&[
+                ("a", chunk.as_slice()),
+                ("b", chunk.as_slice()),
+                ("c", chunk.as_slice()),
+            ]),
+        )
+        .unwrap_err();
+        assert!(error.contains("64 MiB"), "{error}");
+    }
+
+    #[test]
+    fn compression_ratio_over_100_is_refused() {
+        let zeros = vec![0u8; 200_000];
+        let error = read("bomb.sr", &archive_deflated(&[("blob", zeros.as_slice())])).unwrap_err();
+        assert!(error.contains("compresses too well"), "{error}");
+    }
+
+    #[test]
+    fn lying_uncompressed_size_is_refused() {
+        let payload = vec![0u8; 64];
+        let mut bytes = archive(&[("blob", payload.as_slice())]);
+        set_declared_uncompressed_size(&mut bytes, 8);
+        let error = read("lie.sr", &bytes).unwrap_err();
+        assert!(
+            error.contains("does not match the header")
+                || error.contains("larger than the limit")
+                || error.contains("declared uncompressed size"),
+            "{error}"
+        );
+    }
+
+    fn set_declared_uncompressed_size(zip: &mut [u8], size: u32) {
+        let le = size.to_le_bytes();
+        let mut i = 0;
+        while i + 26 <= zip.len() {
+            if &zip[i..i + 4] == b"PK\x03\x04" {
+                zip[i + 22..i + 26].copy_from_slice(&le);
+                i += 30;
+                continue;
+            }
+            if i + 28 <= zip.len() && &zip[i..i + 4] == b"PK\x01\x02" {
+                zip[i + 24..i + 28].copy_from_slice(&le);
+                i += 46;
+                continue;
+            }
+            i += 1;
+        }
     }
 
     #[test]

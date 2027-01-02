@@ -28,7 +28,7 @@ sha2 = "0.10"
 hex = "0.4"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 snarl-core = { path = "crates/snarl-core", version = "0.2.0-beta" }
 snarl-gui = { path = "crates/snarl-gui", version = "0.2.0-beta" }

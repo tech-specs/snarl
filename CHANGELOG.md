@@ -30,6 +30,10 @@ Public beta. Files only: Snarl never transmits on a bus.
 - Version is `0.2.0-beta`. Save format current version is 5.
 - Unsigned beta builds. Install notes cover Windows SmartScreen, macOS
   right-click Open, and Linux `chmod +x`.
+- sigrok `.sr` ZIP reader uses `zip` 9.10.1 (`deflate-flate2`) instead of
+  2.6.1, with local/central header consistency checks on untrusted archives.
+  Entry/size/ratio limits stay 256 entries, 64 MiB uncompressed, ratio 100,
+  32 MiB per entry; tests pin those caps and the bundled sigrok demo.
 
 ### Known limits
 
